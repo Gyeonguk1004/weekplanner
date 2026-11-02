@@ -89,7 +89,50 @@ button{font:inherit;color:inherit}
 .link{border:0;background:none;padding:4px 0;color:var(--fg-2);font-size:13.5px;text-decoration:underline;text-underline-offset:3px;cursor:pointer}
 .link:hover{color:var(--fg)}
 
-.app{max-width:1440px;margin:0 auto;padding-block:20px 56px;padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px))}
+.app{max-width:1440px;margin:0 auto;padding-block:12px 56px;padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px))}
+
+/* Planner tabs: one planner per purpose (work, schedule, study…), up to five */
+.planners{display:flex;align-items:flex-end;gap:4px;margin:0 0 16px;border-bottom:1px solid var(--line)}
+.ptabs{display:flex;align-items:flex-end;gap:2px;min-width:0;margin-bottom:-1px;overflow-x:auto;scrollbar-width:none}
+.ptabs::-webkit-scrollbar{display:none}
+.ptab{position:relative;flex:none;border:0;background:none;padding:9px 12px 11px;border-radius:8px 8px 0 0;font-size:14.5px;line-height:1.3;color:var(--fg-3);white-space:nowrap;cursor:pointer;transition:color .15s,background-color .15s}
+.ptab:hover{color:var(--fg-2);background:var(--hover)}
+.ptab[aria-selected="true"]{color:var(--fg);font-weight:600}
+.ptab[aria-selected="true"]::after{content:"";position:absolute;left:10px;right:10px;bottom:0;height:2px;border-radius:2px;background:var(--accent)}
+.pinput{flex:none;width:9.5em;height:32px;margin:0 4px 6px;padding:0 10px;border:1px solid var(--accent);border-radius:8px;background:var(--surface);color:var(--fg);font:inherit;font-size:14.5px;outline:none}
+.padd{flex:none;width:30px;height:30px;margin:0 0 7px 2px;padding:0;border:1px dashed var(--line-strong);border-radius:8px;background:none;color:var(--fg-3);display:grid;place-items:center;cursor:pointer}
+.padd:hover:not(:disabled){border-style:solid;border-color:var(--accent);color:var(--accent)}
+.padd:disabled{opacity:.4;cursor:default}
+.pedit{flex:none;display:inline-flex;align-items:center;gap:6px;height:30px;margin:0 0 7px auto;padding:0 10px;border:0;border-radius:8px;background:none;color:var(--fg-2);font-size:13px;cursor:pointer}
+.pedit:hover{background:var(--hover);color:var(--fg)}
+@media (max-width:519px){ .pedit span{display:none} }
+
+/* Planner edit dialog */
+.pdlg{width:min(440px,calc(100vw - 32px));padding:0;border:1px solid var(--line);border-radius:16px;background:var(--surface);color:var(--fg);box-shadow:var(--shadow-pop)}
+.pdlg::backdrop{background:rgba(20,20,19,.38)}
+.pdlg-in{display:flex;flex-direction:column;gap:14px;padding:20px 20px 16px}
+.pdlg h2{margin:0;font-family:var(--f-display);font-weight:500;font-size:22px;line-height:1.2}
+.pdlg-sub{margin:-6px 0 0;color:var(--fg-2);font-size:13.5px;line-height:1.55}
+.plist{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:6px}
+.prow{display:flex;flex-wrap:wrap;align-items:center;gap:4px;padding:6px;border:1px solid var(--line);border-radius:10px;background:var(--surface)}
+.prow.cur{border-color:var(--accent)}
+.pname{flex:1;min-width:0;height:34px;padding:0 10px;border:1px solid transparent;border-radius:8px;background:var(--sunk);color:var(--fg);font:inherit;font-size:14.5px}
+.pname:focus{outline:none;border-color:var(--accent);background:var(--surface)}
+.pbtn{flex:none;width:32px;height:32px;padding:0;border:0;border-radius:8px;background:none;color:var(--fg-3);display:grid;place-items:center;cursor:pointer}
+.pbtn:hover:not(:disabled){background:var(--hover);color:var(--fg)}
+.pbtn:disabled{opacity:.3;cursor:default}
+.pbtn.pdel:hover:not(:disabled){color:var(--err)}
+.pconfirm{flex-basis:100%;display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding:8px 6px 2px;font-size:13px;color:var(--fg-2);line-height:1.5}
+.pconfirm span{flex:1 1 200px}
+.pconfirm button{height:30px;padding:0 12px;border-radius:8px;font-size:13px;cursor:pointer}
+.pdel-yes{border:0;background:var(--err);color:#fff}
+.pdel-no{border:1px solid var(--line-strong);background:var(--surface);color:var(--fg)}
+.pdlg-foot{display:flex;justify-content:space-between;gap:8px}
+.pdlg-foot button{height:38px;padding:0 14px;border-radius:10px;font-size:14px;cursor:pointer}
+#pdlg-add{border:1px dashed var(--line-strong);background:none;color:var(--fg-2)}
+#pdlg-add:hover:not(:disabled){border-style:solid;border-color:var(--accent);color:var(--accent)}
+#pdlg-add:disabled{opacity:.45;cursor:default}
+.pdlg-close{border:0;background:var(--fg);color:var(--bg)}
 
 /* Header */
 .top{display:flex;flex-wrap:wrap;align-items:flex-end;justify-content:space-between;gap:14px 20px}
@@ -371,6 +414,12 @@ button{font:inherit;color:inherit}
 </main>
 
 <div class="app" id="app" hidden>
+  <nav class="planners" id="planners" aria-label="플래너">
+    <div class="ptabs" id="ptabs" role="tablist"></div>
+    <button type="button" class="padd" id="padd" aria-label="플래너 추가" title="플래너 추가"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M8 3v10M3 8h10" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg></button>
+    <button type="button" class="pedit" id="pedit" aria-label="플래너 편집"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M10.6 2.9a1.5 1.5 0 0 1 2.1 2.1L5.6 12.1 2.5 13l.9-3.1 7.2-7Z" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/></svg><span>플래너 편집</span></button>
+  </nav>
+
   <header class="top">
     <div class="heading">
       <p class="eyebrow" id="eyebrow">&nbsp;</p>
@@ -399,6 +448,7 @@ button{font:inherit;color:inherit}
 
   <div class="hint" id="hint" hidden>
     <ul>
+      <li>맨 위 탭에서 플래너를 바꿔요. ＋를 누르면 직장용·공부용처럼 플래너를 더 만들 수 있어요(5개까지). 탭을 두 번 누르면 이름을 바꿔요.</li>
       <li>요일 칸에 할 일을 적고 Enter를 누르세요. 체크하면 줄이 그어지고 흐려진 채 아래로 내려가요.</li>
       <li>맨 앞에 띄어쓰기를 한 칸 넣으면 바로 위 할 일의 세부 업무가 돼요. 할 일 옆 ↳ 버튼으로도 넣을 수 있어요.</li>
       <li id="tip-menu">할 일 옆 복사 버튼을 누르면 다음 날이나 다음 주로 넘길 수 있어요. 복사한 할 일끼리는 화살표로 이어져요.</li>
@@ -425,6 +475,17 @@ button{font:inherit;color:inherit}
 <div class="edge" id="edge-r" aria-hidden="true"><span>다음 주</span></div>
 <div class="dropline" id="dropline" hidden></div>
 <div class="menu" id="menu" role="menu" hidden></div>
+<dialog class="pdlg" id="pdlg" aria-labelledby="pdlg-title">
+  <div class="pdlg-in">
+    <h2 id="pdlg-title">플래너 편집</h2>
+    <p class="pdlg-sub">이름을 바꾸고, 순서를 정하고, 필요 없는 플래너는 지울 수 있어요. 플래너는 5개까지 만들 수 있어요.</p>
+    <ol class="plist" id="plist"></ol>
+    <div class="pdlg-foot">
+      <button type="button" id="pdlg-add">＋ 플래너 추가</button>
+      <button type="button" class="pdlg-close" id="pdlg-close">닫기</button>
+    </div>
+  </div>
+</dialog>
 <div class="toast" id="toast" role="status" aria-live="polite" hidden>
   <span id="toast-msg"></span>
   <button type="button" id="toast-btn">되돌리기</button>

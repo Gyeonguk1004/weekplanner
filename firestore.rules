@@ -1,0 +1,33 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // 위크플래너: 로그인한 사람은 자기 데이터만 읽고 쓸 수 있어요.
+
+    // 첫 번째 플래너 (처음부터 쓰던 할 일)
+    match /weekplanner/{uid}/days/{day} {
+      allow read, delete: if request.auth != null && request.auth.uid == uid;
+      allow create, update: if request.auth != null && request.auth.uid == uid
+        && request.resource.data.date == day
+        && request.resource.data.items is list
+        && request.resource.data.items.size() <= 300;
+    }
+
+    // 추가로 만든 플래너들
+    match /weekplanner/{uid}/planners/{pid}/days/{day} {
+      allow read, delete: if request.auth != null && request.auth.uid == uid;
+      allow create, update: if request.auth != null && request.auth.uid == uid
+        && request.resource.data.date == day
+        && request.resource.data.items is list
+        && request.resource.data.items.size() <= 300;
+    }
+
+    // 플래너 목록 (이름과 순서, 최대 5개)
+    match /weekplanner/{uid}/meta/planners {
+      allow read, delete: if request.auth != null && request.auth.uid == uid;
+      allow create, update: if request.auth != null && request.auth.uid == uid
+        && request.resource.data.list is list
+        && request.resource.data.list.size() <= 5;
+    }
+  }
+}

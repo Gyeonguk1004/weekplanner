@@ -1,5 +1,9 @@
 // 위크플래너 — Firebase(로그인 + Firestore) 버전
-// 데이터 위치: weekplanner/{사용자 uid}/days/{YYYY-MM-DD}  →  { date, items: [{id, text, done, sub?, group?}] }
+// 데이터 위치
+//   첫 플래너(id "main"):   weekplanner/{uid}/days/{YYYY-MM-DD}
+//   추가한 플래너:          weekplanner/{uid}/planners/{플래너 id}/days/{YYYY-MM-DD}
+//   플래너 목록(이름·순서): weekplanner/{uid}/meta/planners  →  { list: [{id, name}] }
+//   하루 문서: { date, items: [{id, text, done, sub?, group?}] }
 import { firebaseConfig } from './firebase-config.js';
 
 const FB = 'https://www.gstatic.com/firebasejs/10.12.2/';
@@ -49,6 +53,12 @@ const justCopied = new Map();       // new copy id -> time, so its arrow draws i
 let pending = 0;                    // writes sent but not yet confirmed by the server
 let focusG = null;                  // copy chain under the pointer
 let F = null, auth = null, db = null, col = null, currentUid = null;
+
+// planners
+const MAX_PLANNERS = 5, NAME_MAX = 20;
+const DEFAULT_PLANNERS = () => [{ id: 'main', name: '내 플래너' }];
+const RULES_MSG = '플래너를 여러 개 쓰려면 Firestore 규칙을 한 번 바꿔야 해요. README의 "규칙 바꾸기"를 확인해 주세요.';
+let planners = DEFAULT_PLANNERS(), activePid = null, metaUnsub = null, metaBlocked = false;
 let unsub = null, sub = null, loadedRange = null, loadFallback = 0, flushTimer = 0;
 
 const pack = it => { const o = { id: it.id, text: it.text, done: !!it.done }; if (it.sub) o.sub = true; if (it.group) o.group = it.group; return o; };
@@ -607,7 +617,7 @@ function countRange(a, n) {
   return [done, total];
 }
 
-const HINT_KEY = 'wp.hint2';
+const HINT_KEY = 'wp.hint3';
 let hintClosed = false;
 try { hintClosed = localStorage.getItem(HINT_KEY) === '1'; } catch (e) {}
 if (TOUCH) {
@@ -677,8 +687,11 @@ if ('ResizeObserver' in window) new ResizeObserver(() => { fitHeight(); schedule
 window.addEventListener('resize', () => { sizeWeek(); scheduleLinks(); closeMenu(false); });
 WIDE.addEventListener ? WIDE.addEventListener('change', () => render()) : WIDE.addListener(() => render());
 if (document.fonts && document.fonts.ready) document.fonts.ready.then(() => { sizeWeek(); fitHeight(); scheduleLinks(); });
-// the header can change height (status line wrapping, tips box): keep the week fitted
-if ('ResizeObserver' in window) new ResizeObserver(() => sizeWeek()).observe($('.top'));
+// the header can change height (planner tabs, status line wrapping, tips box): keep the week fitted
+if ('ResizeObserver' in window) {
+  const ro = new ResizeObserver(() => sizeWeek());
+  ['#planners', '.top', '.status'].forEach(s => ro.observe($(s)));
+}
 // a day's list scrolled: arrows follow, an open menu stays with its button
 track.addEventListener('scroll', () => { scheduleLinks(); placeMenu(); }, true);
 window.addEventListener('scroll', () => placeMenu(), { passive: true });
@@ -1069,7 +1082,7 @@ vp.addEventListener('click', e => { if (suppressClick) { e.preventDefault(); e.s
 /* ---------- keys ---------- */
 document.addEventListener('keydown', e => {
   if (e.key === 'Escape' && cdrag) { cdEnd(true); return; }
-  if (screens.app.hidden || menuFor) return;
+  if (screens.app.hidden || menuFor || dlg.open) return;
   if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
   const tg = e.target;
   if (tg && tg.tagName === 'INPUT' && tg.type !== 'checkbox') return;
@@ -1162,6 +1175,7 @@ function toast(msg, actionLabel, action) {
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => { el.hidden = true; toastAction = null; }, actionLabel ? 5000 : 7000);
 }
+function hideToast() { clearTimeout(toastTimer); toastAction = null; $('#toast').hidden = true; }
 $('#toast-btn').addEventListener('click', () => {
   const a = toastAction; toastAction = null; $('#toast').hidden = true; clearTimeout(toastTimer);
   if (a) a();
@@ -1252,23 +1266,312 @@ $('#logout').addEventListener('click', async () => {
   try { await F.signOut(auth); } catch (e) { toast('로그아웃하지 못했어요. 다시 눌러 주세요.'); }
 });
 
+/* ---------- planners ---------- */
+const ptabs = $('#ptabs'), dlg = $('#pdlg'), plist = $('#plist');
+const colFor = pid => pid === 'main'
+  ? F.collection(db, 'weekplanner', currentUid, 'days')
+  : F.collection(db, 'weekplanner', currentUid, 'planners', pid, 'days');
+const metaRef = () => F.doc(db, 'weekplanner', currentUid, 'meta', 'planners');
+const activeKey = () => `wp.planner.${currentUid}`;
+
+function cleanPlanners(list) {
+  if (!Array.isArray(list)) return DEFAULT_PLANNERS();
+  const seen = new Set(), out = [];
+  for (const p of list) {
+    if (!p || typeof p.id !== 'string' || typeof p.name !== 'string' || !/^[A-Za-z0-9_-]{1,40}$/.test(p.id) || seen.has(p.id)) continue;
+    const name = p.name.trim().slice(0, NAME_MAX);
+    if (!name) continue;
+    seen.add(p.id); out.push({ id: p.id, name });
+    if (out.length >= MAX_PLANNERS) break;
+  }
+  return out.length ? out : DEFAULT_PLANNERS();
+}
+
+// The planner list lives in one document and follows changes from other devices live.
+function watchMeta() {
+  if (metaUnsub) { try { metaUnsub(); } catch (e) {} }
+  const uid = currentUid;
+  let first = true;
+  const settle = () => { if (!first) return; first = false; clearTimeout(fallback); pickPlanner(); };
+  const fallback = setTimeout(settle, 4000);
+  metaUnsub = F.onSnapshot(metaRef(), snap => {
+    if (uid !== currentUid) return;
+    planners = cleanPlanners(snap.exists() ? (snap.data() || {}).list : null);
+    metaBlocked = false;
+    if (first) { settle(); return; }
+    if (!planners.some(p => p.id === activePid)) openPlanner(planners[0].id);
+    else renderPlanners();
+  }, err => {
+    if (uid !== currentUid) return;
+    // old rules: only the first planner is reachable
+    if (err && err.code === 'permission-denied') metaBlocked = true;
+    metaUnsub = null;
+    settle();
+  });
+}
+function pickPlanner() {
+  let pid = null;
+  try { pid = localStorage.getItem(activeKey()); } catch (e) {}
+  openPlanner(planners.some(p => p.id === pid) ? pid : planners[0].id);
+}
+
+function openPlanner(pid) {
+  if (!currentUid) return;
+  if (pid === activePid && col) { renderPlanners(); return; }
+  const switching = !!col;
+  flush();                       // finish writes to the planner being left
+  stopSub(); store.clear(); dirty.clear(); settling.clear(); justCopied.clear();
+  closeMenu(false); hideToast();
+  activePid = pid;
+  col = colFor(pid);
+  Object.assign(state, { mode: 'db', readonly: false, error: false, errorText: '', subEdit: null });
+  try { localStorage.setItem(activeKey(), pid); } catch (e) {}
+  renderPlanners();
+  ensureSub();
+  render();
+  if (switching && !REDUCED && vp.animate) vp.animate([{ opacity: 0.35 }, { opacity: 1 }], { duration: 220, easing: 'ease-out' });
+}
+
+function renderPlanners() {
+  if (!ptabs.querySelector('input')) {   // never rebuild under an open name field
+    ptabs.textContent = '';
+    for (const p of planners) {
+      const b = document.createElement('button');
+      b.type = 'button'; b.className = 'ptab'; b.setAttribute('role', 'tab'); b.dataset.id = p.id;
+      b.setAttribute('aria-selected', String(p.id === activePid));
+      b.textContent = p.name;
+      b.title = '두 번 누르면 이름을 바꿀 수 있어요';
+      ptabs.appendChild(b);
+    }
+    revealTab(ptabs.querySelector('[aria-selected="true"]'));
+  }
+  const full = planners.length >= MAX_PLANNERS;
+  $('#padd').disabled = full;
+  $('#padd').title = full ? `플래너는 ${MAX_PLANNERS}개까지 만들 수 있어요` : '플래너 추가';
+  const active = planners.find(p => p.id === activePid);
+  document.title = active ? `${active.name} · 위크플래너` : '위크플래너';
+  if (dlg.open) renderDialog();
+}
+
+async function saveMeta(next) {
+  const prev = planners;
+  planners = next;
+  renderPlanners();
+  try {
+    await F.setDoc(metaRef(), { list: next.map(p => ({ id: p.id, name: p.name })) });
+    return true;
+  } catch (e) {
+    planners = prev;
+    if (e && e.code === 'permission-denied') { metaBlocked = true; toast(RULES_MSG); }
+    else toast('플래너 목록을 저장하지 못했어요. 인터넷 연결을 확인해 주세요.');
+    if (!planners.some(p => p.id === activePid)) openPlanner(planners[0].id); else renderPlanners();
+    return false;
+  }
+}
+function canChangePlanners() {
+  if (metaBlocked) { toast(RULES_MSG); return false; }
+  return true;
+}
+function addPlanner(name, open) {
+  if (!canChangePlanners()) return null;
+  if (planners.length >= MAX_PLANNERS) { toast(`플래너는 ${MAX_PLANNERS}개까지 만들 수 있어요.`); return null; }
+  const p = { id: 'p' + newId(), name: name.trim().slice(0, NAME_MAX) };
+  saveMeta([...planners, p]);
+  if (open) openPlanner(p.id);
+  return p;
+}
+function renamePlanner(pid, name) {
+  name = name.trim().slice(0, NAME_MAX);
+  const p = planners.find(x => x.id === pid);
+  if (!p || !name || name === p.name || !canChangePlanners()) { renderPlanners(); return; }
+  saveMeta(planners.map(x => x.id === pid ? { ...x, name } : x));
+}
+function movePlanner(pid, dir) {
+  const i = planners.findIndex(x => x.id === pid), j = i + dir;
+  if (i < 0 || j < 0 || j >= planners.length || !canChangePlanners()) return;
+  const next = [...planners];
+  [next[i], next[j]] = [next[j], next[i]];
+  saveMeta(next);
+}
+// Removes the planner and every day in it.
+async function deletePlanner(pid) {
+  if (planners.length <= 1 || !canChangePlanners()) return false;
+  const p = planners.find(x => x.id === pid);
+  if (!p) return false;
+  try {
+    const snap = await F.getDocs(colFor(pid));
+    let batch = F.writeBatch(db), n = 0;
+    for (const d of snap.docs) {
+      batch.delete(d.ref);
+      if (++n % 400 === 0) { await batch.commit(); batch = F.writeBatch(db); }
+    }
+    if (n % 400) await batch.commit();
+  } catch (e) {
+    toast(e && e.code === 'permission-denied' ? RULES_MSG : '플래너를 지우지 못했어요. 인터넷 연결을 확인해 주세요.');
+    return false;
+  }
+  const next = planners.filter(x => x.id !== pid);
+  if (activePid === pid) { planners = next; openPlanner(next[0].id); }
+  await saveMeta(next);
+  toast(`‘${p.name}’ 플래너를 지웠어요`);
+  return true;
+}
+
+// scroll the tab row sideways (never the page) so a tab is in view
+function revealTab(el) {
+  if (!el) return;
+  const pr = ptabs.getBoundingClientRect(), r = el.getBoundingClientRect();
+  if (r.left < pr.left) ptabs.scrollLeft -= pr.left - r.left + 8;
+  else if (r.right > pr.right) ptabs.scrollLeft += r.right - pr.right + 8;
+}
+
+// inline name field in the tab row (new planner, or rename on double-click)
+let fieldClosedAt = 0;
+function nameField(value, label, onDone, replace) {
+  const inp = document.createElement('input');
+  inp.className = 'pinput'; inp.maxLength = NAME_MAX; inp.value = value;
+  inp.placeholder = '플래너 이름'; inp.setAttribute('aria-label', label);
+  inp.id = 'planner-name'; inp.name = 'planner-name'; inp.autocomplete = 'off';
+  if (replace) replace.replaceWith(inp); else ptabs.appendChild(inp);
+  inp.focus({ preventScroll: true }); inp.select();
+  revealTab(inp);
+  let done = false;
+  const finish = (save, viaBlur) => {
+    if (done) return;
+    done = true;
+    if (viaBlur) fieldClosedAt = performance.now();
+    const v = inp.value.trim();
+    inp.remove();
+    renderPlanners();
+    if (save && v) onDone(v);
+  };
+  inp.addEventListener('keydown', e => {
+    if (e.isComposing) return;
+    if (e.key === 'Enter') { e.preventDefault(); finish(true); }
+    else if (e.key === 'Escape') { e.preventDefault(); finish(false); }
+  });
+  inp.addEventListener('blur', () => finish(true, true));
+}
+
+ptabs.addEventListener('click', e => {
+  const t = e.target.closest('.ptab');
+  if (t && t.dataset.id !== activePid) openPlanner(t.dataset.id);
+});
+ptabs.addEventListener('dblclick', e => {
+  const t = e.target.closest('.ptab');
+  if (!t || !canChangePlanners()) return;
+  const p = planners.find(x => x.id === t.dataset.id);
+  if (p) nameField(p.name, '플래너 이름 바꾸기', v => renamePlanner(p.id, v), t);
+});
+$('#padd').addEventListener('click', () => {
+  if (performance.now() - fieldClosedAt < 350) return;   // this click just confirmed the open name field
+  if (!canChangePlanners()) return;
+  if (planners.length >= MAX_PLANNERS) { toast(`플래너는 ${MAX_PLANNERS}개까지 만들 수 있어요.`); return; }
+  const open = ptabs.querySelector('input');
+  if (open) { open.focus(); return; }
+  nameField('', '새 플래너 이름', v => addPlanner(v, true));
+});
+
+// edit dialog: rename, reorder, delete
+const UP = '<svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M4 10l4-4 4 4" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+const DOWN = '<svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M4 6l4 4 4-4" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+const TRASH = '<svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M3 4.5h10M6.5 4.5V3h3v1.5M4.5 4.5l.6 8.2c.05.7.6 1.3 1.3 1.3h3.2c.7 0 1.25-.6 1.3-1.3l.6-8.2" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+let confirming = null;
+
+function renderDialog() {
+  const a = document.activeElement;
+  if (a && plist.contains(a) && a.classList.contains('pname')) return;   // don't rebuild under typing
+  plist.textContent = '';
+  planners.forEach((p, i) => {
+    const li = document.createElement('li');
+    li.className = 'prow' + (p.id === activePid ? ' cur' : ''); li.dataset.id = p.id;
+    li.innerHTML = `<input class="pname" maxlength="${NAME_MAX}" aria-label="플래너 이름" autocomplete="off">`
+      + `<button type="button" class="pbtn pup" aria-label="위로" title="위로">${UP}</button>`
+      + `<button type="button" class="pbtn pdown" aria-label="아래로" title="아래로">${DOWN}</button>`
+      + `<button type="button" class="pbtn pdel" aria-label="지우기" title="지우기">${TRASH}</button>`;
+    const inp = li.querySelector('.pname');
+    inp.value = p.name; inp.id = `pname-${p.id}`; inp.name = inp.id;
+    li.querySelector('.pup').disabled = i === 0;
+    li.querySelector('.pdown').disabled = i === planners.length - 1;
+    const del = li.querySelector('.pdel');
+    del.disabled = planners.length <= 1;
+    if (del.disabled) del.title = '플래너가 하나는 있어야 해요';
+    if (confirming === p.id) {
+      const c = document.createElement('div');
+      c.className = 'pconfirm';
+      c.innerHTML = '<span></span><button type="button" class="pdel-yes">지우기</button><button type="button" class="pdel-no">취소</button>';
+      c.firstChild.textContent = `‘${p.name}’ 플래너와 그 안의 할 일이 모두 지워져요. 되돌릴 수 없어요.`;
+      li.appendChild(c);
+    }
+    plist.appendChild(li);
+  });
+  $('#pdlg-add').disabled = planners.length >= MAX_PLANNERS;
+}
+$('#pedit').addEventListener('click', () => {
+  confirming = null;
+  renderDialog();
+  if (typeof dlg.showModal === 'function') dlg.showModal(); else dlg.setAttribute('open', '');
+});
+$('#pdlg-close').addEventListener('click', () => { const a = document.activeElement; if (a && a.blur) a.blur(); dlg.close(); });
+dlg.addEventListener('close', () => { confirming = null; });
+dlg.addEventListener('click', e => { if (e.target === dlg) dlg.close(); });   // click on the backdrop
+plist.addEventListener('change', e => {
+  const inp = e.target.closest('.pname');
+  if (!inp) return;
+  const id = inp.closest('.prow').dataset.id;
+  if (!inp.value.trim()) { const p = planners.find(x => x.id === id); if (p) inp.value = p.name; return; }
+  renamePlanner(id, inp.value);
+});
+plist.addEventListener('keydown', e => {
+  if (e.key === 'Enter' && !e.isComposing && e.target.classList.contains('pname')) { e.preventDefault(); e.target.blur(); }
+});
+plist.addEventListener('click', async e => {
+  const b = e.target.closest('button');
+  if (!b) return;
+  const id = b.closest('.prow').dataset.id;
+  if (b.classList.contains('pup')) movePlanner(id, -1);
+  else if (b.classList.contains('pdown')) movePlanner(id, 1);
+  else if (b.classList.contains('pdel')) { confirming = id; renderDialog(); const y = plist.querySelector('.pdel-yes'); if (y) y.focus(); }
+  else if (b.classList.contains('pdel-no')) { confirming = null; renderDialog(); }
+  else if (b.classList.contains('pdel-yes')) {
+    b.disabled = true; b.textContent = '지우는 중…';
+    await deletePlanner(id);
+    confirming = null;
+    renderDialog();
+  }
+});
+$('#pdlg-add').addEventListener('click', () => {
+  let n = planners.length + 1, name = `새 플래너 ${n}`;
+  while (planners.some(p => p.name === name)) name = `새 플래너 ${++n}`;
+  const p = addPlanner(name, false);
+  if (!p) return;
+  renderDialog();
+  const inp = $(`#pname-${p.id}`);
+  if (inp) { inp.focus(); inp.select(); }
+});
+
 /* ---------- session ---------- */
 function startSession(user) {
   if (currentUid === user.uid) return;
   stopSub(); store.clear(); dirty.clear(); settling.clear();
   currentUid = user.uid;
-  col = F.collection(db, 'weekplanner', user.uid, 'days');
-  Object.assign(state, { mode: 'db', readonly: false, error: false, errorText: '', subEdit: null });
+  col = null; activePid = null; planners = DEFAULT_PLANNERS(); metaBlocked = false;
+  Object.assign(state, { mode: 'loading', readonly: false, error: false, errorText: '', subEdit: null });
   $('#acct-email').textContent = user.email || user.displayName || '로그인됨';
   $('#acct-email').title = user.email || '';
   show('app');
-  ensureSub();
+  renderPlanners();
   render();
+  watchMeta();
 }
 function endSession() {
-  closeMenu(false);
+  closeMenu(false); hideToast();
+  if (dlg.open) dlg.close();
+  if (metaUnsub) { try { metaUnsub(); } catch (e) {} metaUnsub = null; }
   stopSub(); store.clear(); dirty.clear(); settling.clear();
-  currentUid = null; col = null; state.mode = 'loading';
+  currentUid = null; col = null; activePid = null; planners = DEFAULT_PLANNERS(); state.mode = 'loading';
+  ptabs.textContent = '';
+  document.title = '위크플래너';
   panes.forEach(p => { p.textContent = ''; delete p.dataset.kind; });
   $('#login-pw').value = '';
   setMode(false);
