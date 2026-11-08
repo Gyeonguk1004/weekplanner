@@ -61,10 +61,11 @@ const RULES_MSG = '플래너를 여러 개 쓰려면 Firestore 규칙을 한 번
 let planners = DEFAULT_PLANNERS(), activePid = null, metaUnsub = null, metaBlocked = false;
 let unsub = null, sub = null, loadedRange = null, loadFallback = 0, flushTimer = 0;
 
-const pack = it => { const o = { id: it.id, text: it.text, done: !!it.done }; if (it.sub) o.sub = true; if (it.group) o.group = it.group; return o; };
+// src: id of the add-link a task came from, so tapping the same link twice doesn't add it twice
+const pack = it => { const o = { id: it.id, text: it.text, done: !!it.done }; if (it.sub) o.sub = true; if (it.group) o.group = it.group; if (it.src) o.src = it.src; return o; };
 const clean = items => Array.isArray(items)
   ? items.filter(it => it && typeof it.id === 'string' && typeof it.text === 'string')
-      .map(it => pack({ id: it.id.slice(0, 40), text: it.text.slice(0, 300), done: it.done, sub: !!it.sub, group: typeof it.group === 'string' ? it.group.slice(0, 40) : '' }))
+      .map(it => pack({ id: it.id.slice(0, 40), text: it.text.slice(0, 300), done: it.done, sub: !!it.sub, group: typeof it.group === 'string' ? it.group.slice(0, 40) : '', src: typeof it.src === 'string' ? it.src.slice(0, 24) : '' }))
   : [];
 const blockEnd = (items, i) => { let j = i + 1; if (!items[i].sub) while (j < items.length && items[j].sub) j++; return j; };
 
@@ -789,9 +790,150 @@ $('#hint-close').addEventListener('click', () => {
   sizeWeek();
 });
 window.addEventListener('hashchange', () => {
+  if (takeAddFromHash()) { if (activePid) showPendingAdd(); return; }
   const v = location.hash === '#month' ? 'month' : location.hash === '#week' ? 'week' : null;
   if (v && v !== state.view) setView(v);
 });
+
+/* ---------- add tasks from a link ----------
+   https://…/weekplanner/#add?date=2026-11-08&planner=직장&task=보고서 제출&sub=표 정리&task=메일 회신&id=abc123
+   task starts a task, sub goes under the task before it, date defaults to today,
+   planner is matched by name (otherwise the planner on screen), id stops a second tap from adding twice. */
+let pendingAdd = null;
+function parseAddLink(hash) {
+  const m = /^#add(?:\?|&|$)(.*)$/.exec(hash || '');
+  if (!m) return null;
+  const q = new URLSearchParams(m[1]);
+  const tasks = [];
+  for (const [k, v] of q) {
+    const text = String(v).trim().slice(0, 300);
+    if (!text) continue;
+    if (k === 'task' || k === 't') tasks.push({ text, subs: [] });
+    else if ((k === 'sub' || k === 's') && tasks.length && tasks[tasks.length - 1].subs.length < 30) tasks[tasks.length - 1].subs.push(text);
+  }
+  if (!tasks.length) return null;
+  const now = new Date();
+  let date = (q.get('date') || q.get('d') || '').trim();
+  if (date === 'tomorrow') date = ymd(addDays(now, 1));
+  else if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || ymd(parse(date)) !== date) date = ymd(now);
+  return {
+    tasks: tasks.slice(0, 30), date,
+    planner: (q.get('planner') || q.get('p') || '').trim().slice(0, NAME_MAX),
+    id: (q.get('id') || '').replace(/[^A-Za-z0-9_-]/g, '').slice(0, 24),
+  };
+}
+function takeAddFromHash() {
+  const p = parseAddLink(location.hash);
+  if (!p) return false;
+  pendingAdd = p;
+  try { sessionStorage.setItem('wp.pendingAdd', JSON.stringify(p)); } catch (e) {}
+  // drop the link from the address bar so a reload doesn't bring the dialog back
+  try { history.replaceState(null, '', location.pathname + location.search + '#' + state.view); } catch (e) {}
+  return true;
+}
+function clearPendingAdd() {
+  pendingAdd = null;
+  try { sessionStorage.removeItem('wp.pendingAdd'); } catch (e) {}
+}
+if (!takeAddFromHash()) { try { const s = sessionStorage.getItem('wp.pendingAdd'); if (s) pendingAdd = JSON.parse(s); } catch (e) {} }
+
+const adlg = $('#adlg');
+let addForce = false;
+function matchPlanner(name) {
+  if (!name) return null;
+  const n = name.toLowerCase().replace(/\s+/g, '');
+  const norm = p => p.name.toLowerCase().replace(/\s+/g, '');
+  return planners.find(p => p.name === name) || planners.find(p => norm(p) === n)
+    || planners.find(p => norm(p).includes(n) || n.includes(norm(p))) || null;
+}
+function showPendingAdd() {
+  const p = pendingAdd;
+  if (!p || !activePid || adlg.open) return;
+  closeMenu(false);
+  if (dlg.open) dlg.close();
+  const sel = $('#adlg-planner');
+  sel.textContent = '';
+  for (const pl of planners) { const o = document.createElement('option'); o.value = pl.id; o.textContent = pl.name; sel.appendChild(o); }
+  const hit = matchPlanner(p.planner);
+  sel.value = hit ? hit.id : activePid;
+  $('#adlg-date').value = p.date;
+  const list = $('#adlg-list');
+  list.textContent = '';
+  for (const t of p.tasks) {
+    const li = document.createElement('li'); li.textContent = t.text; list.appendChild(li);
+    for (const s of t.subs) { const sl = document.createElement('li'); sl.className = 'sub'; sl.textContent = s; list.appendChild(sl); }
+  }
+  const warn = $('#adlg-warn');
+  warn.hidden = !(p.planner && !hit);
+  warn.textContent = p.planner && !hit ? `‘${p.planner}’ 플래너가 없어서 지금 보던 플래너를 골라 뒀어요. 바꿔도 돼요.` : '';
+  addForce = false;
+  const ok = $('#adlg-ok');
+  ok.disabled = false; ok.textContent = '추가';
+  if (typeof adlg.showModal === 'function') adlg.showModal(); else adlg.setAttribute('open', '');
+  ok.focus();
+}
+async function applyAdd(pid, ds, p, force) {
+  openPlanner(pid);
+  const mon = mondayOf(parse(ds));
+  if (state.view !== 'week' || ymd(state.anchor) !== ymd(mon)) setView('week', mon);
+  let items;
+  if (isLoaded(ds)) items = store.get(ds) || [];
+  else {
+    const snap = await F.getDoc(F.doc(col, ds));
+    items = isLoaded(ds) ? (store.get(ds) || []) : clean(snap.exists() ? (snap.data() || {}).items : []);
+  }
+  if (!force && p.id && items.some(x => x.src === p.id)) return { dup: true };
+  if (state.readonly) return { readonly: true };
+  const added = [];
+  const next = [...items];
+  for (const t of p.tasks) {
+    const top = { id: newId(), text: t.text, done: false };
+    if (p.id) top.src = p.id;
+    next.push(top); added.push(top.id);
+    for (const s of t.subs) { const it = { id: newId(), text: s, done: false, sub: true }; if (p.id) it.src = p.id; next.push(it); added.push(it.id); }
+  }
+  store.set(ds, next);
+  touch(ds);
+  return { added };
+}
+$('#adlg-form').addEventListener('submit', async e => {
+  e.preventDefault();
+  const p = pendingAdd;
+  if (!p) { adlg.close(); return; }
+  const ds = $('#adlg-date').value;
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(ds)) { $('#adlg-date').focus(); return; }
+  const pid = $('#adlg-planner').value || activePid;
+  const ok = $('#adlg-ok'), warn = $('#adlg-warn');
+  ok.disabled = true; ok.textContent = '추가하는 중…';
+  let r;
+  try { r = await applyAdd(pid, ds, p, addForce); }
+  catch (err) { r = { error: true }; }
+  ok.disabled = false;
+  if (r.dup) {
+    addForce = true; ok.textContent = '그래도 추가';
+    warn.textContent = '이 링크의 할 일은 이미 그날에 들어가 있어요. 한 번 더 넣으려면 "그래도 추가"를 누르세요.'; warn.hidden = false;
+    return;
+  }
+  if (r.readonly || r.error) {
+    ok.textContent = '다시 시도';
+    warn.textContent = r.readonly ? '지금은 저장할 수 없어요. Firestore 규칙을 확인해 주세요.' : '그 날짜의 할 일을 불러오지 못했어요. 인터넷 연결을 확인하고 다시 눌러 주세요.';
+    warn.hidden = false;
+    return;
+  }
+  clearPendingAdd();
+  adlg.close();
+  flashDay(ds);
+  const d = parse(ds), pl = planners.find(x => x.id === pid);
+  const n = p.tasks.length;
+  toast(`${d.getMonth() + 1}월 ${d.getDate()}일(${dayName(d)})${pl ? ` ‘${pl.name}’` : ''}에 할 일 ${n}개를 추가했어요`, '되돌리기', () => {
+    if (activePid !== pid) return;
+    const ids = new Set(r.added);
+    store.set(ds, (store.get(ds) || []).filter(x => !ids.has(x.id)));
+    touch(ds);
+  });
+});
+$('#adlg-cancel').addEventListener('click', () => { clearPendingAdd(); adlg.close(); });
+adlg.addEventListener('cancel', () => clearPendingAdd());   // Esc
 
 /* ---------- copy menu ---------- */
 const menu = $('#menu');
@@ -1313,6 +1455,7 @@ function pickPlanner() {
   let pid = null;
   try { pid = localStorage.getItem(activeKey()); } catch (e) {}
   openPlanner(planners.some(p => p.id === pid) ? pid : planners[0].id);
+  if (pendingAdd) showPendingAdd();
 }
 
 function openPlanner(pid) {

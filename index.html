@@ -133,6 +133,20 @@ button{font:inherit;color:inherit}
 #pdlg-add:hover:not(:disabled){border-style:solid;border-color:var(--accent);color:var(--accent)}
 #pdlg-add:disabled{opacity:.45;cursor:default}
 .pdlg-close{border:0;background:var(--fg);color:var(--bg)}
+.pdlg-close:disabled{opacity:.6;cursor:default}
+.pdlg-cancel{border:1px solid var(--line-strong);background:var(--surface);color:var(--fg)}
+
+/* Add-from-link dialog */
+.afields{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.afield{display:flex;flex-direction:column;gap:5px;min-width:0;font-size:12.5px;color:var(--fg-2)}
+.afield select,.afield input{width:100%;min-width:0;height:38px;padding:0 10px;border:1px solid var(--line-strong);border-radius:9px;background:var(--surface);color:var(--fg);font:inherit;font-size:14.5px}
+.afield select:focus,.afield input:focus{outline:2px solid var(--accent);outline-offset:-1px}
+.alist{list-style:none;margin:0;padding:12px 14px;border-radius:10px;background:var(--sunk);display:flex;flex-direction:column;gap:7px;max-height:40vh;overflow:auto}
+.alist li{position:relative;padding-left:26px;font-size:var(--fs-task);line-height:1.45;overflow-wrap:anywhere}
+.alist li::before{content:"";position:absolute;left:0;top:.18em;width:16px;height:16px;border:1.5px solid var(--line-strong);border-radius:5px;background:var(--surface)}
+.alist li.sub{margin-left:12px;padding-left:22px;font-size:var(--fs-sub)}
+.alist li.sub::before{width:13px;height:13px;border-radius:4px;top:.24em}
+.adlg-warn{margin:0;font-size:13px;line-height:1.5;color:var(--warn)}
 
 /* Header */
 .top{display:flex;flex-wrap:wrap;align-items:flex-end;justify-content:space-between;gap:14px 20px}
@@ -475,6 +489,22 @@ button{font:inherit;color:inherit}
 <div class="edge" id="edge-r" aria-hidden="true"><span>다음 주</span></div>
 <div class="dropline" id="dropline" hidden></div>
 <div class="menu" id="menu" role="menu" hidden></div>
+<dialog class="pdlg" id="adlg" aria-labelledby="adlg-title">
+  <form class="pdlg-in" id="adlg-form">
+    <h2 id="adlg-title">할 일 추가</h2>
+    <p class="pdlg-sub">링크로 받은 할 일이에요. 플래너와 날짜를 확인하고 추가하세요.</p>
+    <div class="afields">
+      <label class="afield">플래너<select id="adlg-planner" name="adlg-planner"></select></label>
+      <label class="afield">날짜<input type="date" id="adlg-date" name="adlg-date" required></label>
+    </div>
+    <ul class="alist" id="adlg-list"></ul>
+    <p class="adlg-warn" id="adlg-warn" role="alert" hidden></p>
+    <div class="pdlg-foot">
+      <button type="button" class="pdlg-cancel" id="adlg-cancel">취소</button>
+      <button type="submit" class="pdlg-close" id="adlg-ok">추가</button>
+    </div>
+  </form>
+</dialog>
 <dialog class="pdlg" id="pdlg" aria-labelledby="pdlg-title">
   <div class="pdlg-in">
     <h2 id="pdlg-title">플래너 편집</h2>
