@@ -22,6 +22,26 @@ service cloud.firestore {
         && request.resource.data.items.size() <= 300;
     }
 
+    // 기간 일정 (학회·출장처럼 며칠에 걸친 일정) — 첫 번째 플래너
+    match /weekplanner/{uid}/spans/{sid} {
+      allow read, delete: if request.auth != null && request.auth.uid == uid;
+      allow create, update: if request.auth != null && request.auth.uid == uid
+        && request.resource.data.text is string
+        && request.resource.data.text.size() <= 100
+        && request.resource.data.start is string
+        && request.resource.data.end is string;
+    }
+
+    // 기간 일정 — 추가로 만든 플래너들
+    match /weekplanner/{uid}/planners/{pid}/spans/{sid} {
+      allow read, delete: if request.auth != null && request.auth.uid == uid;
+      allow create, update: if request.auth != null && request.auth.uid == uid
+        && request.resource.data.text is string
+        && request.resource.data.text.size() <= 100
+        && request.resource.data.start is string
+        && request.resource.data.end is string;
+    }
+
     // 플래너 목록 (이름과 순서, 최대 5개)
     match /weekplanner/{uid}/meta/planners {
       allow read, delete: if request.auth != null && request.auth.uid == uid;

@@ -32,6 +32,12 @@
   --shadow-pop:0 12px 32px rgba(31,30,29,.16), 0 2px 6px rgba(31,30,29,.06);
   --scroll-sh:rgba(31,30,29,.13);
   --today-bg:#FCF2EC;
+  /* period-event colours: background / text / edge */
+  --s0-bg:#F6E3D9; --s0-fg:#8A3E22; --s0-edge:#C96442;
+  --s1-bg:#DFE8F6; --s1-fg:#2F4F86; --s1-edge:#3D62A6;
+  --s2-bg:#E1EEDF; --s2-fg:#3C6340; --s2-edge:#5B8A5F;
+  --s3-bg:#ECE3F3; --s3-fg:#5B3F7A; --s3-edge:#7E5AA6;
+  --s4-bg:#F4EAD3; --s4-fg:#7A5A1C; --s4-edge:#B27B2E;
   --f-display:"Source Serif 4","Noto Serif KR","Apple SD Gothic Neo",Georgia,serif;
   --f-ui:-apple-system,BlinkMacSystemFont,"Apple SD Gothic Neo","Pretendard","Malgun Gothic","Noto Sans KR",system-ui,sans-serif;
   --fs-task:14.5px; --fs-sub:13.2px;
@@ -52,6 +58,11 @@
     --shadow-pop:0 12px 32px rgba(0,0,0,.45), 0 2px 6px rgba(0,0,0,.3);
     --scroll-sh:rgba(0,0,0,.45);
     --today-bg:#3A2E29;
+    --s0-bg:#4A3128; --s0-fg:#F2C1AC; --s0-edge:#D97757;
+    --s1-bg:#2C3A52; --s1-fg:#BFD0F0; --s1-edge:#90AAE2;
+    --s2-bg:#2F4031; --s2-fg:#C3DEC4; --s2-edge:#8DBB8F;
+    --s3-bg:#3C3049; --s3-fg:#D9C6EC; --s3-edge:#B497D6;
+    --s4-bg:#463A22; --s4-fg:#EBD3A2; --s4-edge:#D9A65C;
     color-scheme:dark;
   }
 }
@@ -147,6 +158,21 @@ button{font:inherit;color:inherit}
 .alist li.sub{margin-left:12px;padding-left:22px;font-size:var(--fs-sub)}
 .alist li.sub::before{width:13px;height:13px;border-radius:4px;top:.24em}
 .adlg-warn{margin:0;font-size:13px;line-height:1.5;color:var(--warn)}
+.alist li.span{padding-left:0;display:flex;align-items:center;gap:8px}
+.alist li.span::before{display:none}
+.alist li.span b{flex:1;min-width:0;padding:2px 8px;border-left:3px solid var(--sp-edge);border-radius:5px;background:var(--sp-bg);color:var(--sp-fg);font-weight:600;font-size:13.5px}
+.alist li.span em{flex:none;font-style:normal;font-size:12.5px;color:var(--fg-2);font-variant-numeric:tabular-nums}
+
+/* Period-event dialog */
+.swatches{display:flex;gap:10px;padding-top:2px}
+.sw{position:relative;width:30px;height:30px;cursor:pointer}
+.sw input{position:absolute;inset:0;margin:0;opacity:0;cursor:pointer}
+.sw i{display:block;width:100%;height:100%;border-radius:50%;background:var(--sp-bg);border:2px solid var(--sp-edge)}
+.sw input:checked + i{box-shadow:0 0 0 2px var(--surface),0 0 0 4px var(--sp-edge)}
+.sw input:focus-visible + i{outline:2px solid var(--accent);outline-offset:4px}
+.foot-r{display:flex;gap:8px;margin-left:auto}
+.sdel{color:var(--err)!important}
+.sdel.sure{background:var(--err)!important;border-color:var(--err)!important;color:#fff!important}
 
 /* Header */
 .top{display:flex;flex-wrap:wrap;align-items:flex-end;justify-content:space-between;gap:14px 20px}
@@ -202,7 +228,7 @@ button{font:inherit;color:inherit}
 .day.today:last-child{border-radius:0 0 15px 15px}
 .tdy{display:none}
 .day.today .tdy{display:inline-block;padding:3px 7px;border-radius:999px;background:var(--accent);color:var(--accent-fg);font-size:10.5px;font-weight:600;line-height:1;letter-spacing:.02em}
-.dh{grid-column:1;grid-row:1 / span 2;display:flex;flex-direction:column;align-items:center;gap:3px;padding-top:2px}
+.dh{grid-column:1;grid-row:1 / span 3;display:flex;flex-direction:column;align-items:center;gap:3px;padding-top:2px}
 .mo{font-size:11px;color:var(--fg-3);line-height:1}
 .mo:empty{display:none}
 .dow{font-size:12px;color:var(--fg-3);line-height:1.2}
@@ -331,6 +357,36 @@ button{font:inherit;color:inherit}
   @keyframes flashCard{0%,35%{background:var(--accent-soft)}100%{background:var(--fill)}}
 }
 
+/* Period events (기간 일정): one colour per event */
+.c0{--sp-bg:var(--s0-bg);--sp-fg:var(--s0-fg);--sp-edge:var(--s0-edge)}
+.c1{--sp-bg:var(--s1-bg);--sp-fg:var(--s1-fg);--sp-edge:var(--s1-edge)}
+.c2{--sp-bg:var(--s2-bg);--sp-fg:var(--s2-fg);--sp-edge:var(--s2-edge)}
+.c3{--sp-bg:var(--s3-bg);--sp-fg:var(--s3-fg);--sp-edge:var(--s3-edge)}
+.c4{--sp-bg:var(--s4-bg);--sp-fg:var(--s4-fg);--sp-edge:var(--s4-edge)}
+.spans{grid-column:2;min-width:0}
+.spans:empty{display:none}
+/* phone: a chip at the top of every day the event covers */
+.schip{display:flex;align-items:center;gap:8px;width:100%;min-height:26px;margin:0 0 4px;padding:3px 10px 3px 9px;border:0;border-left:3px solid var(--sp-edge);border-radius:6px;background:var(--sp-bg);color:var(--sp-fg);font-size:13px;text-align:left;cursor:pointer}
+.schip:last-child{margin-bottom:8px}
+.schip b{flex:1;min-width:0;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.schip em{flex:none;font-style:normal;font-size:11.5px;opacity:.8;font-variant-numeric:tabular-nums}
+.schip.open-l{border-left-style:dotted}
+/* computer: one bar running across the days, drawn over the cards and the gaps between them */
+.spanlayer{position:absolute;inset:0;pointer-events:none;z-index:3}
+.sbar{position:absolute;height:22px;display:flex;align-items:center;gap:8px;padding:0 8px 0 7px;border:0;border-left:3px solid var(--sp-edge);border-radius:6px;background:var(--sp-bg);color:var(--sp-fg);font-size:12.5px;line-height:1;white-space:nowrap;overflow:hidden;cursor:pointer;pointer-events:auto;box-shadow:0 1px 2px rgba(31,30,29,.08);transition:filter .15s}
+.sbar:hover{filter:brightness(.97)}
+.sbar b{flex:0 1 auto;min-width:0;font-weight:600;overflow:hidden;text-overflow:ellipsis}
+.sbar em{flex:none;margin-left:auto;font-style:normal;font-size:11px;opacity:.75;font-variant-numeric:tabular-nums}
+.sbar.open-l{border-left:0;padding-left:10px;border-top-left-radius:0;border-bottom-left-radius:0}
+.sbar.open-r{border-top-right-radius:0;border-bottom-right-radius:0}
+.sbar.open-l::before{content:"";position:absolute;left:0;top:0;bottom:0;width:6px;background:linear-gradient(90deg,var(--sp-edge),transparent);opacity:.45}
+@media (min-width:880px){
+  .spans,.spans:empty{display:block;flex:none;transition:height .2s}
+  .spans.has{margin-bottom:6px}
+}
+.add-span .s{display:none}
+@media (max-width:519px){ .add-span .l{display:none} .add-span .s{display:inline} }
+
 /* Month */
 .dow-row{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));margin:0 0 6px;padding:0;list-style:none;font-size:12.5px;color:var(--fg-3);text-align:center}
 .dow-row .sat{color:var(--sat)}
@@ -346,6 +402,12 @@ button{font:inherit;color:inherit}
 .mcell.today .mnum{background:var(--accent);color:var(--accent-fg);opacity:1}
 .mcell.today,.mcell.today:hover{background:var(--today-bg)}
 .mlist{display:flex;flex-direction:column;gap:3px;min-width:0}
+.mspans{display:flex;flex-direction:column;gap:2px;align-self:stretch;min-width:0}
+.mspans:empty{display:none}
+.mspan{display:block;height:17px;padding:0 6px;border-radius:4px;background:var(--sp-bg);color:var(--sp-fg);font-size:11px;font-weight:600;line-height:17px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.mspan.none{background:none}
+.mspan.open-l{margin-left:-9px;border-top-left-radius:0;border-bottom-left-radius:0}
+.mspan.open-r{margin-right:-9px;border-top-right-radius:0;border-bottom-right-radius:0}
 .ml{display:block;position:relative;padding-left:9px;font-size:12px;line-height:1.35;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:var(--fg-2)}
 .ml::before{content:"";position:absolute;left:0;top:.52em;width:4px;height:4px;border-radius:50%;background:var(--accent)}
 .ml.done{color:var(--fg-3);text-decoration:line-through;text-decoration-color:var(--fg-3)}
@@ -356,6 +418,9 @@ button{font:inherit;color:inherit}
 .mdots i.on{background:var(--line-strong)}
 @media (max-width:719px){
   .mcell{min-height:66px;padding:6px 2px;align-items:center;gap:5px}
+  .mspan{height:4px;padding:0;font-size:0;line-height:0;border-radius:2px}
+  .mspan.open-l{margin-left:-2px}
+  .mspan.open-r{margin-right:-2px}
   .mnum{margin:0;font-size:14px}
   .mlist{display:none}
   .mdots{display:flex}
@@ -440,6 +505,7 @@ button{font:inherit;color:inherit}
       <h1 id="title">위크플래너</h1>
     </div>
     <div class="controls">
+      <button type="button" class="pill add-span" id="add-span" title="학회·출장처럼 며칠에 걸친 일정"><span aria-hidden="true">＋ </span><span class="l">기간 일정</span><span class="s">기간</span></button>
       <div class="seg" role="tablist" aria-label="보기">
         <button type="button" role="tab" id="v-week" aria-selected="true">주간</button>
         <button type="button" role="tab" id="v-month" aria-selected="false">월간</button>
@@ -464,6 +530,7 @@ button{font:inherit;color:inherit}
     <ul>
       <li>맨 위 탭에서 플래너를 바꿔요. ＋를 누르면 직장용·공부용처럼 플래너를 더 만들 수 있어요(5개까지). 탭을 두 번 누르면 이름을 바꿔요.</li>
       <li>요일 칸에 할 일을 적고 Enter를 누르세요. 체크하면 줄이 그어지고 흐려진 채 아래로 내려가요.</li>
+      <li>학회·출장처럼 며칠 걸리는 일은 위쪽 ‘＋ 기간 일정’으로 넣으면 그 요일들 맨 위에 띠로 이어져 보여요. 띠를 누르면 고치거나 지울 수 있어요.</li>
       <li>맨 앞에 띄어쓰기를 한 칸 넣으면 바로 위 할 일의 세부 업무가 돼요. 할 일 옆 ↳ 버튼으로도 넣을 수 있어요.</li>
       <li id="tip-menu">할 일 옆 복사 버튼을 누르면 다음 날이나 다음 주로 넘길 수 있어요. 복사한 할 일끼리는 화살표로 이어져요.</li>
       <li id="tip-copy">Ctrl(Mac은 ⌘)을 누른 채 할 일을 다른 요일로 끌어도 복사돼요. 화면 양쪽 끝으로 끌고 가면 지난주·다음 주로 넘어가요.</li>
@@ -495,13 +562,41 @@ button{font:inherit;color:inherit}
     <p class="pdlg-sub">링크로 받은 할 일이에요. 플래너와 날짜를 확인하고 추가하세요.</p>
     <div class="afields">
       <label class="afield">플래너<select id="adlg-planner" name="adlg-planner"></select></label>
-      <label class="afield">날짜<input type="date" id="adlg-date" name="adlg-date" required></label>
+      <label class="afield" id="adlg-date-field">날짜<input type="date" id="adlg-date" name="adlg-date" required></label>
     </div>
     <ul class="alist" id="adlg-list"></ul>
     <p class="adlg-warn" id="adlg-warn" role="alert" hidden></p>
     <div class="pdlg-foot">
       <button type="button" class="pdlg-cancel" id="adlg-cancel">취소</button>
       <button type="submit" class="pdlg-close" id="adlg-ok">추가</button>
+    </div>
+  </form>
+</dialog>
+<dialog class="pdlg" id="sdlg" aria-labelledby="sdlg-title">
+  <form class="pdlg-in" id="sdlg-form" novalidate>
+    <h2 id="sdlg-title">기간 일정</h2>
+    <p class="pdlg-sub">학회·출장처럼 며칠에 걸친 일정은 그 요일들 맨 위에 띠로 이어져 보여요.</p>
+    <label class="afield">이름<input type="text" id="sdlg-text" name="sdlg-text" maxlength="100" autocomplete="off" placeholder="예: 학회"></label>
+    <div class="afields">
+      <label class="afield">시작<input type="date" id="sdlg-start" name="sdlg-start"></label>
+      <label class="afield">끝<input type="date" id="sdlg-end" name="sdlg-end"></label>
+    </div>
+    <div class="afield"><span id="sdlg-color-label">색</span>
+      <div class="swatches" role="radiogroup" aria-labelledby="sdlg-color-label">
+        <label class="sw c0"><input type="radio" name="sdlg-color" value="0" aria-label="주황"><i></i></label>
+        <label class="sw c1"><input type="radio" name="sdlg-color" value="1" aria-label="파랑"><i></i></label>
+        <label class="sw c2"><input type="radio" name="sdlg-color" value="2" aria-label="초록"><i></i></label>
+        <label class="sw c3"><input type="radio" name="sdlg-color" value="3" aria-label="보라"><i></i></label>
+        <label class="sw c4"><input type="radio" name="sdlg-color" value="4" aria-label="노랑"><i></i></label>
+      </div>
+    </div>
+    <p class="adlg-warn" id="sdlg-warn" role="alert" hidden></p>
+    <div class="pdlg-foot">
+      <button type="button" class="pdlg-cancel sdel" id="sdlg-del">지우기</button>
+      <div class="foot-r">
+        <button type="button" class="pdlg-cancel" id="sdlg-cancel">취소</button>
+        <button type="submit" class="pdlg-close" id="sdlg-ok">저장</button>
+      </div>
     </div>
   </form>
 </dialog>

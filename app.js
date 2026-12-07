@@ -3,7 +3,8 @@
 //   첫 플래너(id "main"):   weekplanner/{uid}/days/{YYYY-MM-DD}
 //   추가한 플래너:          weekplanner/{uid}/planners/{플래너 id}/days/{YYYY-MM-DD}
 //   플래너 목록(이름·순서): weekplanner/{uid}/meta/planners  →  { list: [{id, name}] }
-//   하루 문서: { date, items: [{id, text, done, sub?, group?}] }
+//   하루 문서: { date, items: [{id, text, done, sub?, group?, src?}] }
+//   기간 일정:  (플래너 위치)/spans/{id}  →  { text, start, end, color }   (첫 플래너는 weekplanner/{uid}/spans)
 import { firebaseConfig } from './firebase-config.js';
 
 const FB = 'https://www.gstatic.com/firebasejs/10.12.2/';
@@ -61,6 +62,22 @@ const RULES_MSG = '플래너를 여러 개 쓰려면 Firestore 규칙을 한 번
 let planners = DEFAULT_PLANNERS(), activePid = null, metaUnsub = null, metaBlocked = false;
 let unsub = null, sub = null, loadedRange = null, loadFallback = 0, flushTimer = 0;
 
+// period events (기간 일정) of the planner on screen: id -> { id, text, start, end, color }
+const spans = new Map();
+const SPAN_COLORS = 5, SPAN_MAX = 100, PITCH = 25;   // PITCH: one bar row (22px bar + 3px gap)
+const SPAN_RULES_MSG = '기간 일정을 쓰려면 Firestore 규칙을 한 번 바꿔야 해요. README의 "규칙 바꾸기"를 확인해 주세요.';
+let spanCol = null, spanUnsub = null, spansBlocked = false;
+const isDate = s => typeof s === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(s) && ymd(parse(s)) === s;
+function cleanSpan(id, d) {
+  if (!d || typeof d.text !== 'string' || !isDate(d.start) || !isDate(d.end)) return null;
+  const text = d.text.trim().slice(0, SPAN_MAX);
+  if (!text) return null;
+  const [start, end] = d.start <= d.end ? [d.start, d.end] : [d.end, d.start];
+  const color = Number.isInteger(d.color) && d.color >= 0 && d.color < SPAN_COLORS ? d.color : 0;
+  return { id, text, start, end, color };
+}
+const rangeLabel = s => s.start === s.end ? short(s.start) : `${short(s.start)}–${short(s.end)}`;
+
 // src: id of the add-link a task came from, so tapping the same link twice doesn't add it twice
 const pack = it => { const o = { id: it.id, text: it.text, done: !!it.done }; if (it.sub) o.sub = true; if (it.group) o.group = it.group; if (it.src) o.src = it.src; return o; };
 const clean = items => Array.isArray(items)
@@ -95,8 +112,29 @@ function span() {
 
 function stopSub() {
   if (unsub) { try { unsub(); } catch (e) {} }
-  unsub = null; sub = null; loadedRange = null;
+  if (spanUnsub) { try { spanUnsub(); } catch (e) {} }
+  unsub = null; spanUnsub = null; sub = null; loadedRange = null;
   clearTimeout(loadFallback);
+}
+
+// Period events that reach into the loaded weeks (end on or after the first loaded day).
+function watchSpans(A, B, mine) {
+  if (!spanCol) return;
+  try {
+    spanUnsub = F.onSnapshot(F.query(spanCol, F.where('end', '>=', A)), snap => {
+      if (sub !== mine) return;
+      spans.clear();
+      snap.docs.forEach(d => { const s = cleanSpan(d.id, d.data()); if (s && s.start <= B) spans.set(s.id, s); });
+      spansBlocked = false;
+      render();
+    }, err => {
+      if (sub !== mine) return;
+      spanUnsub = null;
+      // old rules: the rest of the planner keeps working, period events stay off
+      if (err && err.code === 'permission-denied') { spansBlocked = true; spans.clear(); render(); return; }
+      setTimeout(() => { if (sub === mine && !spanUnsub) watchSpans(A, B, mine); }, 3000);
+    });
+  } catch (e) { /* query not possible: period events stay off */ }
 }
 
 function ensureSub() {
@@ -137,6 +175,7 @@ function ensureSub() {
     }
     setTimeout(ensureSub, 3000);
   });
+  watchSpans(A, B, mine);
 }
 
 function touch(ds) {
@@ -334,7 +373,7 @@ function buildWeek(p, interactive) {
   for (let i = 0; i < 7; i++) {
     const sec = document.createElement('section');
     sec.className = 'day';
-    sec.innerHTML = `<header class="dh"><span class="mo"></span><span class="dow"></span><span class="tdy">Today</span><span class="num"></span><span class="cnt"></span></header><ul class="items"></ul><form class="add" autocomplete="off"><input type="text" maxlength="300" aria-label="할 일 추가" placeholder="할 일 추가"><button type="submit" aria-label="추가">${PLUS}</button></form>`;
+    sec.innerHTML = `<header class="dh"><span class="mo"></span><span class="dow"></span><span class="tdy">Today</span><span class="num"></span><span class="cnt"></span></header><div class="spans"></div><ul class="items"></ul><form class="add" autocomplete="off"><input type="text" maxlength="300" aria-label="할 일 추가" placeholder="할 일 추가"><button type="submit" aria-label="추가">${PLUS}</button></form>`;
     if (interactive) { const inp = sec.querySelector('input'); inp.id = 'add-' + i; inp.name = 'add-' + i; }
     wrap.appendChild(sec);
   }
@@ -421,11 +460,47 @@ function reconcile(ul, rows, interactive, ds, ws, we) {
   }
 }
 
+// Period events touching the week starting `mon`, each on a row ("lane") so overlapping events stack.
+function weekSegs(mon) {
+  const ws = ymd(mon), we = ymd(addDays(mon, 6));
+  const idx = ds => Math.round((parse(ds) - mon) / 864e5);
+  const list = [...spans.values()].filter(s => s.start <= we && s.end >= ws)
+    .sort((a, b) => a.start < b.start ? -1 : a.start > b.start ? 1 : a.end > b.end ? -1 : a.end < b.end ? 1 : a.text.localeCompare(b.text));
+  const laneEnd = [], out = [];
+  for (const s of list) {
+    const i0 = Math.max(0, idx(s.start)), i1 = Math.min(6, idx(s.end));
+    let lane = laneEnd.findIndex(e => e < i0);
+    if (lane < 0) { lane = laneEnd.length; laneEnd.push(i1); } else laneEnd[lane] = i1;
+    out.push({ s, i0, i1, lane, startsHere: s.start >= ws, endsHere: s.end <= we });
+  }
+  return out;
+}
+
+// The strip of period events at the top of a day: on a computer an empty band as tall as the
+// rows used that day (the bars are drawn across days by drawSpans); on a phone, one chip per event.
+function fillSpans(el, segs, i, wide) {
+  const here = segs.filter(g => g.i0 <= i && i <= g.i1).sort((a, b) => a.lane - b.lane);
+  if (wide) {
+    const rows = here.length ? Math.max(...here.map(g => g.lane)) + 1 : 0;
+    const h = rows ? `${rows * PITCH - 3}px` : '0px';
+    if (el.firstChild) el.textContent = '';
+    if (el.style.height !== h) el.style.height = h;
+    el.classList.toggle('has', rows > 0);
+    return;
+  }
+  el.style.height = '';
+  el.classList.remove('has');
+  const html = here.map(g => `<button type="button" class="schip c${g.s.color}${g.i0 < i || !g.startsHere ? ' open-l' : ''}" data-sid="${esc(g.s.id)}" aria-label="기간 일정 ${esc(g.s.text)}, ${rangeLabel(g.s)}"><b>${esc(g.s.text)}</b><em>${rangeLabel(g.s)}</em></button>`).join('');
+  if (el.innerHTML !== html) el.innerHTML = html;
+}
+
 function fillWeek(p, mon, interactive) {
   const t = todayStr();
   const ws = ymd(mon), we = ymd(addDays(mon, 6));
   const spansMonths = mon.getMonth() !== addDays(mon, 6).getMonth();
+  const segs = weekSegs(mon), wide = WIDE.matches;
   p.querySelectorAll('.day').forEach((sec, i) => {
+    fillSpans($('.spans', sec), segs, i, wide);
     const d = addDays(mon, i), ds = ymd(d);
     sec.dataset.date = ds;
     sec.classList.toggle('today', ds === t);
@@ -466,8 +541,21 @@ function fillMonth(p, first, interactive) {
   const end = addDays(mondayOf(last), 6);
   const days = Math.round((end - start) / 864e5) + 1;
   let html = '<div class="mgrid">';
+  let rowSegs = [], rowLanes = -1;
   for (let i = 0; i < days; i++) {
     const d = addDays(start, i), ds = ymd(d), w = i % 7;
+    if (w === 0) {
+      rowSegs = weekSegs(d);
+      rowLanes = rowSegs.length ? Math.min(2, Math.max(...rowSegs.map(g => g.lane))) : -1;
+    }
+    // period events as strips across the week row; the name shows where the strip starts in the row
+    let strips = '';
+    for (let L = 0; L <= rowLanes; L++) {
+      const g = rowSegs.find(x => x.lane === L && x.i0 <= w && w <= x.i1);
+      if (!g) { strips += '<span class="mspan none"></span>'; continue; }
+      const openL = w > g.i0 || !g.startsHere, openR = w < g.i1 || !g.endsHere;
+      strips += `<span class="mspan c${g.s.color}${openL ? ' open-l' : ''}${openR ? ' open-r' : ''}">${w === g.i0 ? esc(g.s.text) : '&nbsp;'}</span>`;
+    }
     const items = store.get(ds) || [];
     const tops = displayOrder(items).list.filter(x => !x.sub);
     const done = items.filter(x => x.done).length;
@@ -483,7 +571,7 @@ function fillMonth(p, first, interactive) {
       return `<i${c ? ` class="${c}"` : ''}></i>`;
     }).join('');
     const label = `${d.getMonth() + 1}월 ${d.getDate()}일 ${DOW[w]}요일` + (items.length ? `, 할 일 ${items.length}개 중 ${done}개 완료` : '') + ', 주간 보기로 열기';
-    html += `<button type="button" class="${cls.join(' ')}" data-date="${ds}" aria-label="${label}"${interactive ? '' : ' tabindex="-1"'}><span class="mnum">${d.getDate()}</span><span class="mlist">${lines}</span><span class="mdots">${dots}</span></button>`;
+    html += `<button type="button" class="${cls.join(' ')}" data-date="${ds}" aria-label="${label}"${interactive ? '' : ' tabindex="-1"'}><span class="mnum">${d.getDate()}</span><span class="mspans">${strips}</span><span class="mlist">${lines}</span><span class="mdots">${dots}</span></button>`;
   }
   p.innerHTML = html + '</div>';
 }
@@ -592,10 +680,50 @@ function drawLinks(p, pi) {
   svg.innerHTML = out;
   svg.classList.toggle('focus', anyHl);
 }
+// Computer: each period event is one bar laid over the week, from its first day's card to its
+// last, across the gaps between cards. Sunday sits under Saturday, so a bar reaching Sunday
+// continues there as a second piece.
+function drawSpans(p) {
+  const wk = p.querySelector('.week');
+  if (!wk) return;
+  let layer = wk.querySelector(':scope > .spanlayer');
+  if (!layer) { layer = document.createElement('div'); layer.className = 'spanlayer'; wk.appendChild(layer); }
+  const days = [...wk.querySelectorAll(':scope > .day')];
+  if (!WIDE.matches || !spans.size || days.length !== 7 || !days[0].dataset.date) { if (layer.firstChild) layer.textContent = ''; return; }
+  const segs = weekSegs(parse(days[0].dataset.date));
+  if (!segs.length) { if (layer.firstChild) layer.textContent = ''; return; }
+  const base = wk.getBoundingClientRect();
+  const ox = base.left + wk.clientLeft, oy = base.top + wk.clientTop;
+  const R = days.map(d => ({ c: d.getBoundingClientRect(), s: d.querySelector('.spans').getBoundingClientRect() }));
+  const f = n => n.toFixed(1);
+  let html = '';
+  for (const g of segs) {
+    const runs = [];
+    let run = [g.i0];
+    for (let i = g.i0 + 1; i <= g.i1; i++) {
+      if (Math.abs(R[i].s.top - R[i - 1].s.top) < 1 && R[i].c.left > R[i - 1].c.left) run.push(i);
+      else { runs.push(run); run = [i]; }
+    }
+    runs.push(run);
+    for (const r of runs) {
+      const a = r[0], b = r[r.length - 1];
+      const openL = a !== g.i0 || !g.startsHere, openR = b !== g.i1 || !g.endsHere;
+      const left = R[a].c.left - ox + (openL ? -1 : 7);
+      const right = R[b].c.right - ox + (openR ? 1 : -7);
+      const top = R[a].s.top - oy + g.lane * PITCH;
+      const w = right - left;
+      html += `<button type="button" class="sbar c${g.s.color}${openL ? ' open-l' : ''}${openR ? ' open-r' : ''}" data-sid="${esc(g.s.id)}"`
+        + ` style="left:${f(left)}px;top:${f(top)}px;width:${f(w)}px" title="${esc(g.s.text)} · ${rangeLabel(g.s)}" aria-label="기간 일정 ${esc(g.s.text)}, ${rangeLabel(g.s)}">`
+        + `<b>${esc(g.s.text)}</b>${w > 150 ? `<em>${rangeLabel(g.s)}</em>` : ''}</button>`;
+    }
+  }
+  if (layer.innerHTML !== html) layer.innerHTML = html;
+}
+
 let linksRaf = 0;
 function scheduleLinks() {
   cancelAnimationFrame(linksRaf);
-  linksRaf = requestAnimationFrame(() => panes.forEach((p, i) => drawLinks(p, i)));
+  linksRaf = requestAnimationFrame(() => panes.forEach((p, i) => { drawLinks(p, i); drawSpans(p); }));
 }
 function setFocus(g) {
   if (g === focusG) return;
@@ -618,7 +746,7 @@ function countRange(a, n) {
   return [done, total];
 }
 
-const HINT_KEY = 'wp.hint3';
+const HINT_KEY = 'wp.hint4';
 let hintClosed = false;
 try { hintClosed = localStorage.getItem(HINT_KEY) === '1'; } catch (e) {}
 if (TOUCH) {
@@ -804,20 +932,24 @@ function parseAddLink(hash) {
   const m = /^#add(?:\?|&|$)(.*)$/.exec(hash || '');
   if (!m) return null;
   const q = new URLSearchParams(m[1]);
-  const tasks = [];
+  const tasks = [], spanList = [];
   for (const [k, v] of q) {
     const text = String(v).trim().slice(0, 300);
     if (!text) continue;
     if (k === 'task' || k === 't') tasks.push({ text, subs: [] });
     else if ((k === 'sub' || k === 's') && tasks.length && tasks[tasks.length - 1].subs.length < 30) tasks[tasks.length - 1].subs.push(text);
+    else if (k === 'span') spanList.push({ text: text.slice(0, SPAN_MAX) });
   }
-  if (!tasks.length) return null;
+  if (!tasks.length && !spanList.length) return null;
   const now = new Date();
   let date = (q.get('date') || q.get('d') || '').trim();
   if (date === 'tomorrow') date = ymd(addDays(now, 1));
-  else if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || ymd(parse(date)) !== date) date = ymd(now);
+  else if (!isDate(date)) date = ymd(now);
+  // span=… runs from date to end
+  let end = (q.get('end') || q.get('to') || '').trim();
+  if (!isDate(end) || end < date) end = date;
   return {
-    tasks: tasks.slice(0, 30), date,
+    tasks: tasks.slice(0, 30), spans: spanList.slice(0, 10), end, date,
     planner: (q.get('planner') || q.get('p') || '').trim().slice(0, NAME_MAX),
     id: (q.get('id') || '').replace(/[^A-Za-z0-9_-]/g, '').slice(0, 24),
   };
@@ -859,10 +991,18 @@ function showPendingAdd() {
   $('#adlg-date').value = p.date;
   const list = $('#adlg-list');
   list.textContent = '';
+  for (const sp of p.spans || []) {
+    const li = document.createElement('li'); li.className = 'span';
+    li.innerHTML = '<b class="c0"></b><em></em>';
+    li.firstChild.textContent = sp.text;
+    li.lastChild.textContent = `기간 일정 · ${rangeLabel({ start: p.date, end: p.end || p.date })}`;
+    list.appendChild(li);
+  }
   for (const t of p.tasks) {
     const li = document.createElement('li'); li.textContent = t.text; list.appendChild(li);
     for (const s of t.subs) { const sl = document.createElement('li'); sl.className = 'sub'; sl.textContent = s; list.appendChild(sl); }
   }
+  $('#adlg-date-field').hidden = !p.tasks.length;   // events carry their own dates
   const warn = $('#adlg-warn');
   warn.hidden = !(p.planner && !hit);
   warn.textContent = p.planner && !hit ? `‘${p.planner}’ 플래너가 없어서 지금 보던 플래너를 골라 뒀어요. 바꿔도 돼요.` : '';
@@ -874,27 +1014,41 @@ function showPendingAdd() {
 }
 async function applyAdd(pid, ds, p, force) {
   openPlanner(pid);
-  const mon = mondayOf(parse(ds));
+  const pspans = p.spans || [];
+  const mon = mondayOf(parse(p.tasks.length ? ds : p.date));
   if (state.view !== 'week' || ymd(state.anchor) !== ymd(mon)) setView('week', mon);
-  let items;
-  if (isLoaded(ds)) items = store.get(ds) || [];
-  else {
-    const snap = await F.getDoc(F.doc(col, ds));
-    items = isLoaded(ds) ? (store.get(ds) || []) : clean(snap.exists() ? (snap.data() || {}).items : []);
+  const added = [], spanIds = [];
+  if (p.tasks.length) {
+    let items;
+    if (isLoaded(ds)) items = store.get(ds) || [];
+    else {
+      const snap = await F.getDoc(F.doc(col, ds));
+      items = isLoaded(ds) ? (store.get(ds) || []) : clean(snap.exists() ? (snap.data() || {}).items : []);
+    }
+    if (!force && p.id && items.some(x => x.src === p.id)) return { dup: true };
+    if (state.readonly) return { readonly: true };
+    const next = [...items];
+    for (const t of p.tasks) {
+      const top = { id: newId(), text: t.text, done: false };
+      if (p.id) top.src = p.id;
+      next.push(top); added.push(top.id);
+      for (const s of t.subs) { const it = { id: newId(), text: s, done: false, sub: true }; if (p.id) it.src = p.id; next.push(it); added.push(it.id); }
+    }
+    store.set(ds, next);
+    touch(ds);
   }
-  if (!force && p.id && items.some(x => x.src === p.id)) return { dup: true };
-  if (state.readonly) return { readonly: true };
-  const added = [];
-  const next = [...items];
-  for (const t of p.tasks) {
-    const top = { id: newId(), text: t.text, done: false };
-    if (p.id) top.src = p.id;
-    next.push(top); added.push(top.id);
-    for (const s of t.subs) { const it = { id: newId(), text: s, done: false, sub: true }; if (p.id) it.src = p.id; next.push(it); added.push(it.id); }
-  }
-  store.set(ds, next);
-  touch(ds);
-  return { added };
+  if (pspans.length && spansBlocked) return { added, spanBlocked: true };
+  // a link's events get fixed ids, so opening the link again just rewrites the same events
+  pspans.forEach((sp, k) => {
+    const id = p.id ? `L${p.id}_${k}` : 's' + newId();
+    const old = spans.get(id);
+    const data = { text: sp.text, start: p.date, end: p.end || p.date, color: old ? old.color : pickColor() };
+    spans.set(id, { id, ...data });
+    saveSpan(id, data);
+    spanIds.push(id);
+  });
+  if (spanIds.length) render();
+  return { added, spanIds };
 }
 $('#adlg-form').addEventListener('submit', async e => {
   e.preventDefault();
@@ -909,6 +1063,11 @@ $('#adlg-form').addEventListener('submit', async e => {
   try { r = await applyAdd(pid, ds, p, addForce); }
   catch (err) { r = { error: true }; }
   ok.disabled = false;
+  if (r.spanBlocked && !p.tasks.length) {
+    ok.textContent = '다시 시도';
+    warn.textContent = SPAN_RULES_MSG; warn.hidden = false;
+    return;
+  }
   if (r.dup) {
     addForce = true; ok.textContent = '그래도 추가';
     warn.textContent = '이 링크의 할 일은 이미 그날에 들어가 있어요. 한 번 더 넣으려면 "그래도 추가"를 누르세요.'; warn.hidden = false;
@@ -922,18 +1081,124 @@ $('#adlg-form').addEventListener('submit', async e => {
   }
   clearPendingAdd();
   adlg.close();
-  flashDay(ds);
-  const d = parse(ds), pl = planners.find(x => x.id === pid);
-  const n = p.tasks.length;
-  toast(`${d.getMonth() + 1}월 ${d.getDate()}일(${dayName(d)})${pl ? ` ‘${pl.name}’` : ''}에 할 일 ${n}개를 추가했어요`, '되돌리기', () => {
+  const pl = planners.find(x => x.id === pid);
+  const where = p.tasks.length
+    ? (() => { const d = parse(ds); return `${d.getMonth() + 1}월 ${d.getDate()}일(${dayName(d)})`; })()
+    : rangeLabel({ start: p.date, end: p.end || p.date });
+  flashDay(p.tasks.length ? ds : p.date);
+  const parts = [];
+  if (p.tasks.length) parts.push(`할 일 ${p.tasks.length}개`);
+  if (r.spanIds && r.spanIds.length) parts.push(`기간 일정 ${r.spanIds.length}개`);
+  const extra = r.spanBlocked ? ' 기간 일정은 Firestore 규칙을 바꾼 뒤에 넣을 수 있어요.' : '';
+  toast(`${where}${pl ? ` ‘${pl.name}’` : ''}에 ${parts.join(', ')}를 추가했어요.${extra}`, '되돌리기', () => {
     if (activePid !== pid) return;
-    const ids = new Set(r.added);
-    store.set(ds, (store.get(ds) || []).filter(x => !ids.has(x.id)));
-    touch(ds);
+    if (r.added && r.added.length) {
+      const ids = new Set(r.added);
+      store.set(ds, (store.get(ds) || []).filter(x => !ids.has(x.id)));
+      touch(ds);
+    }
+    for (const id of r.spanIds || []) removeSpan(id);
   });
 });
 $('#adlg-cancel').addEventListener('click', () => { clearPendingAdd(); adlg.close(); });
 adlg.addEventListener('cancel', () => clearPendingAdd());   // Esc
+
+/* ---------- period events (기간 일정): add, change, remove ---------- */
+const sdlg = $('#sdlg');
+let spanEditing = null;   // id of the event open in the dialog, null for a new one
+
+// the colour used least by the events around, so neighbours look different
+function pickColor() {
+  const used = new Array(SPAN_COLORS).fill(0);
+  spans.forEach(s => { used[s.color]++; });
+  return used.indexOf(Math.min(...used));
+}
+function saveSpan(id, data) {
+  if (!spanCol) return;
+  F.setDoc(F.doc(spanCol, id), data).catch(err => {
+    if (err && err.code === 'permission-denied') { spansBlocked = true; spans.delete(id); render(); toast(SPAN_RULES_MSG); }
+    else toast('기간 일정을 저장하지 못했어요. 인터넷 연결을 확인해 주세요.');
+  });
+}
+function removeSpan(id) {
+  if (!spanCol) return;
+  spans.delete(id);
+  render();
+  F.deleteDoc(F.doc(spanCol, id)).catch(() => toast('기간 일정을 지우지 못했어요. 인터넷 연결을 확인해 주세요.'));
+}
+function visibleRange() {
+  if (state.view === 'week') return [ymd(state.anchor), ymd(addDays(state.anchor, 6))];
+  const a = state.anchor;
+  return [ymd(a), ymd(new Date(a.getFullYear(), a.getMonth() + 1, 0))];
+}
+function openSpanDialog(sid) {
+  if (!col || state.mode !== 'db') return;
+  if (spansBlocked) { toast(SPAN_RULES_MSG); return; }
+  if (state.readonly) return;
+  const s = sid ? spans.get(sid) : null;
+  if (sid && !s) return;
+  closeMenu(false);
+  spanEditing = s ? s.id : null;
+  const [vs, ve] = visibleRange(), t = todayStr();
+  const def = t >= vs && t <= ve ? t : vs;
+  $('#sdlg-title').textContent = s ? '기간 일정 고치기' : '기간 일정 추가';
+  $('#sdlg-text').value = s ? s.text : '';
+  $('#sdlg-start').value = s ? s.start : def;
+  $('#sdlg-end').value = s ? s.end : def;
+  const color = s ? s.color : pickColor();
+  sdlg.querySelectorAll('input[name="sdlg-color"]').forEach(r => { r.checked = +r.value === color; });
+  const del = $('#sdlg-del');
+  del.hidden = !s; del.classList.remove('sure'); del.textContent = '지우기';
+  $('#sdlg-warn').hidden = true;
+  if (typeof sdlg.showModal === 'function') sdlg.showModal(); else sdlg.setAttribute('open', '');
+  const ti = $('#sdlg-text');
+  ti.focus(); ti.select();
+}
+function spanWarn(msg, focusEl) {
+  const w = $('#sdlg-warn');
+  w.textContent = msg; w.hidden = false;
+  if (focusEl) focusEl.focus();
+}
+$('#sdlg-form').addEventListener('submit', e => {
+  e.preventDefault();
+  const text = $('#sdlg-text').value.trim().slice(0, SPAN_MAX);
+  const start = $('#sdlg-start').value;
+  let end = $('#sdlg-end').value;
+  if (!text) { spanWarn('이름을 적어 주세요.', $('#sdlg-text')); return; }
+  if (!isDate(start)) { spanWarn('시작하는 날을 골라 주세요.', $('#sdlg-start')); return; }
+  if (!isDate(end)) end = start;
+  if (end < start) { spanWarn('끝나는 날이 시작하는 날보다 빨라요.', $('#sdlg-end')); return; }
+  const checked = sdlg.querySelector('input[name="sdlg-color"]:checked');
+  const color = checked ? +checked.value : 0;
+  const editing = spanEditing;
+  const id = editing || 's' + newId();
+  const data = { text, start, end, color };
+  spans.set(id, { id, ...data });
+  saveSpan(id, data);
+  sdlg.close();
+  const [vs, ve] = visibleRange();
+  if (start > ve || end < vs) goToDate(start);
+  else render();
+  toast(editing ? `‘${text}’ 기간 일정을 고쳤어요` : `${rangeLabel(data)} ‘${text}’ 기간 일정을 넣었어요`);
+});
+$('#sdlg-del').addEventListener('click', () => {
+  const b = $('#sdlg-del');
+  if (!b.classList.contains('sure')) { b.classList.add('sure'); b.textContent = '정말 지우기'; return; }
+  const s = spans.get(spanEditing);
+  sdlg.close();
+  if (!s) return;
+  removeSpan(s.id);
+  toast(`‘${s.text}’ 기간 일정을 지웠어요`, '되돌리기', () => {
+    const data = { text: s.text, start: s.start, end: s.end, color: s.color };
+    spans.set(s.id, { id: s.id, ...data });
+    saveSpan(s.id, data);
+    render();
+  });
+});
+$('#sdlg-cancel').addEventListener('click', () => sdlg.close());
+sdlg.addEventListener('click', e => { if (e.target === sdlg) sdlg.close(); });   // backdrop
+sdlg.addEventListener('close', () => { spanEditing = null; });
+$('#add-span').addEventListener('click', () => openSpanDialog(null));
 
 /* ---------- copy menu ---------- */
 const menu = $('#menu');
@@ -1224,7 +1489,7 @@ vp.addEventListener('click', e => { if (suppressClick) { e.preventDefault(); e.s
 /* ---------- keys ---------- */
 document.addEventListener('keydown', e => {
   if (e.key === 'Escape' && cdrag) { cdEnd(true); return; }
-  if (screens.app.hidden || menuFor || dlg.open) return;
+  if (screens.app.hidden || menuFor || dlg.open || sdlg.open || adlg.open) return;
   if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
   const tg = e.target;
   if (tg && tg.tagName === 'INPUT' && tg.type !== 'checkbox') return;
@@ -1240,6 +1505,8 @@ track.addEventListener('change', e => {
   if (li && day) toggleItem(day.dataset.date, li.dataset.id, cb.checked);
 });
 track.addEventListener('click', e => {
+  const sb = e.target.closest('.sbar, .schip');
+  if (sb) { openSpanDialog(sb.dataset.sid); return; }
   const lk = e.target.closest('.lk');
   if (lk) { e.preventDefault(); if (lk.dataset.date) goToDate(lk.dataset.date); return; }
   const btn = e.target.closest('.acts button');
@@ -1413,6 +1680,9 @@ const ptabs = $('#ptabs'), dlg = $('#pdlg'), plist = $('#plist');
 const colFor = pid => pid === 'main'
   ? F.collection(db, 'weekplanner', currentUid, 'days')
   : F.collection(db, 'weekplanner', currentUid, 'planners', pid, 'days');
+const spanColFor = pid => pid === 'main'
+  ? F.collection(db, 'weekplanner', currentUid, 'spans')
+  : F.collection(db, 'weekplanner', currentUid, 'planners', pid, 'spans');
 const metaRef = () => F.doc(db, 'weekplanner', currentUid, 'meta', 'planners');
 const activeKey = () => `wp.planner.${currentUid}`;
 
@@ -1467,6 +1737,8 @@ function openPlanner(pid) {
   closeMenu(false); hideToast();
   activePid = pid;
   col = colFor(pid);
+  spanCol = spanColFor(pid); spans.clear(); spansBlocked = false;
+  if (sdlg.open) sdlg.close();
   Object.assign(state, { mode: 'db', readonly: false, error: false, errorText: '', subEdit: null });
   try { localStorage.setItem(activeKey(), pid); } catch (e) {}
   renderPlanners();
@@ -1553,6 +1825,15 @@ async function deletePlanner(pid) {
     toast(e && e.code === 'permission-denied' ? RULES_MSG : '플래너를 지우지 못했어요. 인터넷 연결을 확인해 주세요.');
     return false;
   }
+  try {   // its period events too (nothing to do under the old rules)
+    const ss = await F.getDocs(spanColFor(pid));
+    let batch = F.writeBatch(db), n = 0;
+    for (const d of ss.docs) {
+      batch.delete(d.ref);
+      if (++n % 400 === 0) { await batch.commit(); batch = F.writeBatch(db); }
+    }
+    if (n % 400) await batch.commit();
+  } catch (e) { /* ignore */ }
   const next = planners.filter(x => x.id !== pid);
   if (activePid === pid) { planners = next; openPlanner(next[0].id); }
   await saveMeta(next);
@@ -1712,7 +1993,9 @@ function endSession() {
   if (dlg.open) dlg.close();
   if (metaUnsub) { try { metaUnsub(); } catch (e) {} metaUnsub = null; }
   stopSub(); store.clear(); dirty.clear(); settling.clear();
-  currentUid = null; col = null; activePid = null; planners = DEFAULT_PLANNERS(); state.mode = 'loading';
+  if (sdlg.open) sdlg.close();
+  if (adlg.open) adlg.close();
+  currentUid = null; col = null; spanCol = null; spans.clear(); activePid = null; planners = DEFAULT_PLANNERS(); state.mode = 'loading';
   ptabs.textContent = '';
   document.title = '위크플래너';
   panes.forEach(p => { p.textContent = ''; delete p.dataset.kind; });
