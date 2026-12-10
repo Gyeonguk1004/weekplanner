@@ -99,7 +99,13 @@ function displayOrder(items) {
   return { list: open.concat(closed), doneFrom: open.length };
 }
 
-const isLoaded = ds => state.mode === 'db' && !!loadedRange && ds >= loadedRange.a && ds <= loadedRange.b;
+// The inbox (할 일 상자): undated tasks of the planner, kept in store under this key and saved
+// as one more document of the days collection (days/inbox, date "inbox"), so the rules stay as they are.
+const INBOX = 'inbox';
+let inboxLoaded = false, inboxUnsub = null;
+const isLoaded = ds => ds === INBOX
+  ? state.mode === 'db' && inboxLoaded
+  : state.mode === 'db' && !!loadedRange && ds >= loadedRange.a && ds <= loadedRange.b;
 const canEdit = ds => isLoaded(ds) && !state.readonly;
 
 /* ---------- Firestore sync ---------- */
@@ -115,6 +121,31 @@ function stopSub() {
   if (spanUnsub) { try { spanUnsub(); } catch (e) {} }
   unsub = null; spanUnsub = null; sub = null; loadedRange = null;
   clearTimeout(loadFallback);
+}
+
+// The inbox document of the planner on screen, followed live.
+function watchInbox() {
+  if (inboxUnsub) { try { inboxUnsub(); } catch (e) {} }
+  inboxUnsub = null; inboxLoaded = false;
+  if (!col) return;
+  const myCol = col;
+  const fallback = setTimeout(() => { if (col === myCol && !inboxLoaded) { inboxLoaded = true; render(); } }, 5000);
+  try {
+    inboxUnsub = F.onSnapshot(F.doc(col, INBOX), { includeMetadataChanges: true }, snap => {
+      if (col !== myCol) return;
+      if (!dirty.has(INBOX)) store.set(INBOX, clean(snap.exists() ? (snap.data() || {}).items : []));
+      if (!snap.metadata.fromCache && !inboxLoaded) { inboxLoaded = true; clearTimeout(fallback); }
+      render();
+    }, err => {
+      if (col !== myCol) return;
+      inboxUnsub = null;
+      if (!(err && err.code === 'permission-denied')) setTimeout(() => { if (col === myCol && !inboxUnsub) watchInbox(); }, 3000);
+    });
+  } catch (e) { /* inbox stays empty */ }
+}
+function stopInbox() {
+  if (inboxUnsub) { try { inboxUnsub(); } catch (e) {} }
+  inboxUnsub = null; inboxLoaded = false;
 }
 
 // Period events that reach into the loaded weeks (end on or after the first loaded day).
@@ -324,6 +355,76 @@ function copyItem(src, id, dst, index, force) {
   });
 }
 // Copy to any date. A date outside the loaded weeks is read first so nothing there is overwritten.
+// "할 일 상자로" / "12월 11일(금)으로"
+const ro = word => {
+  const c = word.charCodeAt(word.length - 1);
+  if (c < 0xAC00 || c > 0xD7A3) return '로';
+  const jong = (c - 0xAC00) % 28;
+  return jong === 0 || jong === 8 ? '로' : '으로';
+};
+const placeLabel = ds => {
+  if (ds === INBOX) return '할 일 상자로';
+  const d = parse(ds), dn = dayName(d);
+  return `${d.getMonth() + 1}월 ${d.getDate()}일(${dn})${ro(dn)}`;
+};
+const placeName = ds => ds === INBOX ? '할 일 상자' : (() => { const d = parse(ds); return `${d.getMonth() + 1}월 ${d.getDate()}일(${dayName(d)})`; })();
+
+// Move or copy a task (with its sub-tasks) between the inbox and the days.
+// Unlike copying between days, this keeps no copy chain, so no arrows are drawn.
+function transfer(src, id, dst, index, mode, force) {
+  if (src === dst || !canEdit(src) || (!force && !canEdit(dst))) return false;
+  const sItems = [...(store.get(src) || [])];
+  const i = sItems.findIndex(x => x.id === id);
+  if (i < 0) return false;
+  const end = blockEnd(sItems, i), block = sItems.slice(i, end);
+  const moved = block.map((x, k) => {
+    const y = { id: mode === 'move' ? x.id : newId(), text: x.text, done: mode === 'move' ? !!x.done : false };
+    if (k > 0 && x.sub) y.sub = true;
+    return y;
+  });
+  const dItems = [...(store.get(dst) || [])];
+  let at = index < 0 ? dItems.length : Math.min(index, dItems.length);
+  while (at < dItems.length && dItems[at].sub) at++;
+  dItems.splice(at, 0, ...moved);
+  if (mode === 'move') {
+    sItems.splice(i, end - i);
+    store.set(src, sItems);
+    if (state.subEdit && block.some(x => x.id === state.subEdit.parent)) state.subEdit = null;
+    touch(src);
+  }
+  store.set(dst, dItems);
+  touch(dst);
+  const ids = new Set(moved.map(x => x.id));
+  toast(mode === 'move' ? `${placeLabel(dst)} 옮겼어요` : `${placeName(dst)}에 복사했어요`, '되돌리기', () => {
+    store.set(dst, (store.get(dst) || []).filter(x => !ids.has(x.id)));
+    touch(dst);
+    if (mode === 'move') {
+      const cur = [...(store.get(src) || [])];
+      let at2 = Math.min(i, cur.length);
+      if (!block[0].sub) while (at2 < cur.length && cur[at2].sub) at2++;
+      cur.splice(at2, 0, ...block);
+      store.set(src, cur);
+      touch(src);
+    }
+  });
+  return true;
+}
+// The same, to any date: a date outside the loaded weeks is read first so nothing there is lost.
+async function sendTo(src, id, dst, mode) {
+  if (!canEdit(src)) return;
+  if (!canEdit(dst)) {
+    if (state.readonly) return;
+    try {
+      const snap = await F.getDoc(F.doc(col, dst));
+      if (!dirty.has(dst)) store.set(dst, clean(snap.exists() ? (snap.data() || {}).items : []));
+    } catch (e) {
+      toast('그 날짜의 할 일을 불러오지 못했어요. 인터넷 연결을 확인해 주세요.');
+      return;
+    }
+  }
+  transfer(src, id, dst, -1, mode, true);
+}
+
 async function copyTo(src, id, dst) {
   if (!canEdit(src)) return;
   if (!canEdit(dst)) {
@@ -344,7 +445,7 @@ let chainPairs = [], chainNbr = new Map();
 function computeChains() {
   const groups = new Map();
   for (const [ds, items] of store) items.forEach((it, idx) => {
-    if (!it.group) return;
+    if (!it.group || ds === INBOX) return;
     let g = groups.get(it.group); if (!g) groups.set(it.group, g = []);
     g.push({ ds, idx, id: it.id });
   });
@@ -442,6 +543,8 @@ function reconcile(ul, rows, interactive, ds, ws, we) {
       setLink(li.querySelector('.lk-n'), nb.next && nb.next > we ? nb.next : '', 'next');
       li.querySelector('.acts').hidden = !editable;
       li.querySelector('.subadd').hidden = !!it.sub;
+      const ct = li.querySelector('.copyto'), want = ds === INBOX ? '날짜로 옮기기' : '다른 날로 복사';
+      if (ct.title !== want) { ct.title = want; ct.setAttribute('aria-label', want); }
     }
     if (li !== ref) ul.insertBefore(li, ref); else ref = ref.nextSibling;
   }
@@ -746,12 +849,14 @@ function countRange(a, n) {
   return [done, total];
 }
 
-const HINT_KEY = 'wp.hint4';
+const HINT_KEY = 'wp.hint5';
 let hintClosed = false;
 try { hintClosed = localStorage.getItem(HINT_KEY) === '1'; } catch (e) {}
 if (TOUCH) {
   $('#tip-menu').textContent = '할 일 옆 ⋯ 버튼을 누르면 다음 날이나 다음 주로 넘길 수 있어요. 복사한 할 일끼리는 화살표로 이어져요.';
   $('#tip-copy').textContent = '할 일을 길게 누른 채 다른 요일로 끌어도 복사돼요. 화면 양쪽 끝으로 끌고 가면 지난주·다음 주로 넘어가요.';
+  $('#tip-inbox').textContent = '날짜를 아직 정하지 않은 일은 위쪽 ‘할 일 상자’에 적어 두세요. 길게 누른 채 요일로 끌어다 놓으면 그날로 옮겨지고, ⋯ 버튼으로 오늘·내일로 보낼 수도 있어요.';
+  $('#inbox-hint').textContent = '길게 누른 채 요일로 끌면 옮겨져요';
 }
 
 function renderHeader() {
@@ -800,10 +905,63 @@ function sizeWeek() {
   if (root.style.getPropertyValue('--week-h') !== `${h}px`) root.style.setProperty('--week-h', `${h}px`);
 }
 
+// The inbox above the week: the same rows as a day, without dates.
+const inboxEl = $('#inbox');
+let inboxOpen = true;
+try { inboxOpen = localStorage.getItem('wp.inbox') !== '0'; } catch (e) {}
+function fillInbox() {
+  const items = store.get(INBOX) || [];
+  const { list, doneFrom } = displayOrder(items);
+  const rows = list.map((it, k) => ({ ...it, sunk: k >= doneFrom }));
+  if (state.subEdit && state.subEdit.date === INBOX) {
+    const pi = rows.findIndex(x => x.id === state.subEdit.parent);
+    if (pi >= 0 && !rows[pi].sub && canEdit(INBOX)) rows.splice(blockEnd(rows, pi), 0, { id: '__sub', form: true, sunk: rows[pi].sunk });
+    else state.subEdit = null;
+  }
+  fillInboxList(rows);
+  const open = items.filter(x => !x.sub && !x.done).length;
+  setText($('#inbox-cnt'), items.length ? String(open) : '');
+  const ok = canEdit(INBOX);
+  $('#add-inbox').disabled = !ok; $('#inbox-add-btn').disabled = !ok;
+  $('#add-inbox').placeholder = state.readonly ? '읽기 전용' : ok ? '날짜 없이 할 일 적기' : '불러오는 중…';
+  $('#inbox-empty').hidden = items.length > 0 || !ok;
+  inboxEl.classList.toggle('closed', !inboxOpen);
+  $('#inbox-toggle').setAttribute('aria-expanded', String(inboxOpen));
+  $('#inbox-body').hidden = !inboxOpen;
+}
+// Each task and its sub-tasks sit in their own small list, so a column break never separates them.
+function fillInboxList(rows) {
+  const wrap = $('#inbox-list');
+  const blocks = [];
+  for (const r of rows) {
+    if ((r.sub || r.form) && blocks.length) blocks[blocks.length - 1].rows.push(r);
+    else blocks.push({ key: r.id, rows: [r] });
+  }
+  const old = new Map();
+  for (const ul of wrap.children) old.set(ul.dataset.key, ul);
+  let ref = wrap.firstChild;
+  for (const bl of blocks) {
+    let ul = old.get(bl.key);
+    if (ul) old.delete(bl.key);
+    else { ul = document.createElement('ul'); ul.className = 'blk'; ul.dataset.key = bl.key; }
+    reconcile(ul, bl.rows, true, INBOX, '', '');
+    ul.classList.toggle('sunk', !!bl.rows[0].sunk);
+    if (ul !== ref) wrap.insertBefore(ul, ref); else ref = ref.nextSibling;
+  }
+  old.forEach(ul => ul.remove());
+}
+$('#inbox-toggle').addEventListener('click', () => {
+  inboxOpen = !inboxOpen;
+  try { localStorage.setItem('wp.inbox', inboxOpen ? '1' : '0'); } catch (e) {}
+  if (!inboxOpen && state.subEdit && state.subEdit.date === INBOX) state.subEdit = null;
+  render();
+});
+
 function render() {
   if (screens.app.hidden) return;
   computeChains();
   renderHeader();
+  fillInbox();
   sizeWeek();
   panes.forEach((p, i) => renderPane(p, paneAnchor(i - 1), i === 1));
   fitHeight();
@@ -819,10 +977,11 @@ if (document.fonts && document.fonts.ready) document.fonts.ready.then(() => { si
 // the header can change height (planner tabs, status line wrapping, tips box): keep the week fitted
 if ('ResizeObserver' in window) {
   const ro = new ResizeObserver(() => sizeWeek());
-  ['#planners', '.top', '.status'].forEach(s => ro.observe($(s)));
+  ['#planners', '.top', '.status', '#inbox'].forEach(s => ro.observe($(s)));
 }
 // a day's list scrolled: arrows follow, an open menu stays with its button
 track.addEventListener('scroll', () => { scheduleLinks(); placeMenu(); }, true);
+$('#inbox').addEventListener('scroll', () => placeMenu(), true);
 window.addEventListener('scroll', () => placeMenu(), { passive: true });
 
 /* ---------- navigation ---------- */
@@ -1229,6 +1388,7 @@ function openMenu(btn, ds, id, full) {
   const it = items.find(x => x.id === id);
   if (!it) return;
   const li = btn.closest('.item');
+  if (ds === INBOX) { openInboxMenu(btn, li, it, full); return; }
   const d = parse(ds);
   const lab = dd => `${dd.getMonth() + 1}.${dd.getDate()} ${dayName(dd)}`;
   const nextDay = addDays(d, 1), nextWeek = addDays(d, 7), nextMon = addDays(mondayOf(d), 7);
@@ -1259,8 +1419,12 @@ function openMenu(btn, ds, id, full) {
   });
   inp.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); row.querySelector('button').click(); } });
   menu.appendChild(row);
-  if (full) { rule(); item('<span>지우기</span>', () => { closeMenu(false); removeItem(ds, id); }, 'danger'); }
-
+  rule();
+  item('<span>할 일 상자로 옮기기</span>', () => { closeMenu(false); sendTo(ds, id, INBOX, 'move'); });
+  if (full) item('<span>지우기</span>', () => { closeMenu(false); removeItem(ds, id); }, 'danger');
+  showMenu(btn, li, ds, id);
+}
+function showMenu(btn, li, ds, id) {
   menuFor = { btn, li, ds, id };
   btn.classList.add('open'); btn.setAttribute('aria-expanded', 'true');
   li.classList.add('menuing');
@@ -1269,12 +1433,55 @@ function openMenu(btn, ds, id, full) {
   const first = menu.querySelector('.mi');
   if (first) first.focus({ preventScroll: true });
 }
+// An inbox task's menu: send it to a date (moved, or copied when "상자에도 남겨 두기" is ticked).
+function openInboxMenu(btn, li, it, full) {
+  const id = it.id, today = parse(todayStr());
+  const lab = dd => `${dd.getMonth() + 1}.${dd.getDate()} ${dayName(dd)}`;
+  menu.textContent = '';
+  const item = (html, fn, cls) => {
+    const b = document.createElement('button');
+    b.type = 'button'; b.className = 'mi' + (cls ? ' ' + cls : ''); b.setAttribute('role', 'menuitem');
+    b.innerHTML = html; b.addEventListener('click', fn);
+    menu.appendChild(b);
+  };
+  const rule = () => { const s = document.createElement('div'); s.className = 'msep'; menu.appendChild(s); };
+  let keep = false;
+  const go = dd => { closeMenu(false); sendTo(INBOX, id, ymd(dd), keep ? 'copy' : 'move'); };
+  if (full && !it.sub) { item('<span>세부 업무 추가</span>', () => { closeMenu(false); openSub(INBOX, id); }); rule(); }
+  const h = document.createElement('div'); h.className = 'mh'; h.textContent = '날짜로 옮기기'; menu.appendChild(h);
+  const tomorrow = addDays(today, 1), nextMon = addDays(mondayOf(today), 7);
+  item(`<span>오늘</span><em>${lab(today)}</em>`, () => go(today));
+  item(`<span>내일</span><em>${lab(tomorrow)}</em>`, () => go(tomorrow));
+  item(`<span>다음 주 월요일</span><em>${lab(nextMon)}</em>`, () => go(nextMon));
+  const row = document.createElement('div');
+  row.className = 'mdate';
+  row.innerHTML = '<span>날짜 고르기</span><input type="date" id="send-date" name="send-date" aria-label="옮길 날짜"><button type="button">옮기기</button>';
+  const inp = row.querySelector('input'), rb = row.querySelector('button');
+  inp.value = ymd(today);
+  rb.addEventListener('click', () => {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(inp.value)) { inp.focus(); return; }
+    go(parse(inp.value));
+  });
+  inp.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); rb.click(); } });
+  menu.appendChild(row);
+  const kr = document.createElement('label');
+  kr.className = 'mkeep';
+  kr.innerHTML = '<input type="checkbox" id="send-keep" name="send-keep"><span>상자에도 남겨 두기 (복사)</span>';
+  kr.querySelector('input').addEventListener('change', e => {
+    keep = e.target.checked;
+    h.textContent = keep ? '날짜에 복사하기' : '날짜로 옮기기';
+    rb.textContent = keep ? '복사' : '옮기기';
+  });
+  menu.appendChild(kr);
+  if (full) { rule(); item('<span>지우기</span>', () => { closeMenu(false); removeItem(INBOX, id); }, 'danger'); }
+  showMenu(btn, li, INBOX, id);
+}
 menu.addEventListener('keydown', e => {
   if (e.key === 'Escape') { e.preventDefault(); closeMenu(true); return; }
   if (e.target.tagName === 'INPUT') return;
   if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
   e.preventDefault();
-  const list = [...menu.querySelectorAll('button.mi, .mdate input, .mdate button')];
+  const list = [...menu.querySelectorAll('button.mi, .mdate input, .mdate button, .mkeep input')];
   const i = list.indexOf(document.activeElement);
   const n = e.key === 'ArrowDown' ? (i + 1) % list.length : (i - 1 + list.length) % list.length;
   list[n].focus();
@@ -1297,8 +1504,17 @@ const dropLine = $('#dropline'), edgeL = $('#edge-l'), edgeR = $('#edge-r');
 const EDGE = 40;
 
 function clearDrop() {
-  panes[1].querySelectorAll('.day.drop').forEach(el => el.classList.remove('drop'));
+  panes[1].querySelectorAll('.day.drop, .mcell.drop').forEach(el => el.classList.remove('drop'));
+  inboxEl.classList.remove('drop');
   dropLine.hidden = true;
+}
+// Dragging from the inbox moves; with Ctrl (⌘ on a Mac) held it copies.
+function setCopy(on) {
+  if (!cdrag) return;
+  cdrag.copy = on;
+  if (ghost) { ghost.firstChild.textContent = on ? '+' : '→'; ghost.classList.toggle('move', !on); }
+  document.documentElement.classList.toggle('copying', on);
+  document.documentElement.classList.toggle('moving', !on);
 }
 function placeEdges() {
   const r = vp.getBoundingClientRect();
@@ -1309,8 +1525,10 @@ function placeEdges() {
 }
 
 function cdStart(x, y) {
-  const li = cdrag.li, day = li.closest('.day');
-  cdrag.src = day.dataset.date; cdrag.id = li.dataset.id;
+  const li = cdrag.li, host = li.closest('.day, .inbox');
+  if (!host) { cdEnd(true); return; }
+  cdrag.src = host.dataset.date; cdrag.id = li.dataset.id;
+  cdrag.fromInbox = cdrag.src === INBOX;
   const items = store.get(cdrag.src) || [];
   const i = items.findIndex(x2 => x2.id === cdrag.id);
   if (i < 0) { cdEnd(true); return; }
@@ -1324,7 +1542,7 @@ function cdStart(x, y) {
   document.body.appendChild(ghost);
   li.classList.add('src');
   try { vp.setPointerCapture(cdrag.pid); } catch (e) {}
-  document.documentElement.classList.add('copying');
+  setCopy(cdrag.fromInbox ? !!cdrag.copy : true);
   placeEdges();
   cdMove(x, y);
   if (!autoRaf) autoRaf = requestAnimationFrame(autoScroll);
@@ -1345,7 +1563,8 @@ function cdMove(x, y) {
   cdrag.x = x; cdrag.y = y;
   ghost.style.transform = `translate(${x + 14}px, ${y + 10}px)`;
   const r = vp.getBoundingClientRect();
-  const edge = x < r.left + EDGE + 4 ? -1 : x > r.right - EDGE - 4 ? 1 : 0;
+  const inWeek = y >= r.top && y <= r.bottom;
+  const edge = !inWeek ? 0 : x < r.left + EDGE + 4 ? -1 : x > r.right - EDGE - 4 ? 1 : 0;
   edgeL.classList.toggle('on', edge < 0);
   edgeR.classList.toggle('on', edge > 0);
   if (edge !== cdrag.edge) {
@@ -1362,8 +1581,20 @@ function cdMove(x, y) {
   }
   clearDrop();
   cdrag.target = null;
-  if (animating) return;
   const el = document.elementFromPoint(x, y);
+  // a day's task dropped on the inbox goes there (Ctrl-drag copies it)
+  const box = el && el.closest ? el.closest('.inbox') : null;
+  if (box) {
+    if (!cdrag.fromInbox && canEdit(INBOX)) { box.classList.add('drop'); cdrag.target = INBOX; cdrag.index = -1; }
+    return;
+  }
+  if (animating) return;
+  // month view: an inbox task can be dropped on a date cell
+  const cell = cdrag.fromInbox && el && el.closest ? el.closest('.mcell') : null;
+  if (cell && panes[1].contains(cell) && canEdit(cell.dataset.date)) {
+    cell.classList.add('drop'); cdrag.target = cell.dataset.date; cdrag.index = -1;
+    return;
+  }
   const day = el && el.closest ? el.closest('.day') : null;
   if (!day || !panes[1].contains(day) || !canEdit(day.dataset.date)) return;
   const ds = day.dataset.date, items = store.get(ds) || [];
@@ -1391,14 +1622,60 @@ function cdEnd(cancel) {
   if (!c) return;
   clearTimeout(c.edgeT);
   edgeL.classList.remove('on'); edgeR.classList.remove('on');
-  document.documentElement.classList.remove('copying');
+  document.documentElement.classList.remove('copying', 'moving');
   if (ghost) { ghost.remove(); ghost = null; }
   clearDrop();
-  panes[1].querySelectorAll('.item.src').forEach(li => li.classList.remove('src'));
+  document.querySelectorAll('.item.src').forEach(li => li.classList.remove('src'));
   if (!c.active) return;
   suppressClick = true; setTimeout(() => { suppressClick = false; }, 60);
-  if (!cancel && c.target && !animating) copyItem(c.src, c.id, c.target, c.index);
+  if (cancel || !c.target || (animating && c.target !== INBOX)) return;
+  // to or from the inbox: move (copy with Ctrl), no arrows; between days: copy with an arrow, as before
+  if (c.fromInbox || c.target === INBOX) transfer(c.src, c.id, c.target, c.index, c.fromInbox && !c.copy ? 'move' : 'copy');
+  else copyItem(c.src, c.id, c.target, c.index);
 }
+
+// Inbox tasks: drag with the mouse right away (Ctrl to copy), or long-press on a phone.
+let press = null;
+inboxEl.addEventListener('pointerdown', e => {
+  if (animating || drag || cdrag) return;
+  if (e.pointerType === 'mouse' && e.button !== 0) return;
+  if (e.target.closest('.add, .acts, .subform, .cb, .ih, .lk')) return;
+  const li = e.target.closest('.item');
+  if (!li || !li.dataset.id || li.classList.contains('subform') || !canEdit(INBOX)) return;
+  if (e.pointerType === 'touch') {
+    const p = { pid: e.pointerId, li, x0: e.clientX, y0: e.clientY, cx: e.clientX, cy: e.clientY };
+    p.timer = setTimeout(() => {
+      if (press !== p) return;
+      press = null;
+      cdrag = { pid: p.pid, li: p.li, x0: p.x0, y0: p.y0, active: false, edge: 0, copy: false };
+      if (navigator.vibrate) { try { navigator.vibrate(12); } catch (err) {} }
+      cdStart(p.cx, p.cy);
+    }, 450);
+    press = p;
+    return;
+  }
+  cdrag = { pid: e.pointerId, li, x0: e.clientX, y0: e.clientY, active: false, edge: 0, copy: e.ctrlKey || e.metaKey };
+  e.preventDefault();
+});
+inboxEl.addEventListener('contextmenu', e => { if (cdrag || press) e.preventDefault(); });
+inboxEl.addEventListener('click', e => { if (suppressClick) { e.preventDefault(); e.stopPropagation(); suppressClick = false; } }, true);
+// copy drags from anywhere follow the pointer here, wherever it started
+window.addEventListener('pointermove', e => {
+  if (press && e.pointerId === press.pid) {
+    press.cx = e.clientX; press.cy = e.clientY;
+    if (Math.hypot(e.clientX - press.x0, e.clientY - press.y0) > 8) { clearTimeout(press.timer); press = null; }
+  }
+  if (!cdrag || e.pointerId !== cdrag.pid) return;
+  if (!cdrag.active) {
+    if (Math.hypot(e.clientX - cdrag.x0, e.clientY - cdrag.y0) > 4) cdStart(e.clientX, e.clientY);
+    else return;
+  }
+  if (!cdrag) return;
+  if (cdrag.fromInbox && e.pointerType !== 'touch' && !!(e.ctrlKey || e.metaKey) !== cdrag.copy) setCopy(!!(e.ctrlKey || e.metaKey));
+  cdMove(e.clientX, e.clientY);
+  e.preventDefault();
+}, { passive: false });
+document.addEventListener('touchmove', e => { if (cdrag && cdrag.active) e.preventDefault(); }, { passive: false });
 
 vp.addEventListener('pointerdown', e => {
   if (animating || drag || cdrag) return;
@@ -1429,15 +1706,7 @@ vp.addEventListener('pointerdown', e => {
 });
 
 vp.addEventListener('pointermove', e => {
-  if (cdrag && e.pointerId === cdrag.pid) {
-    if (!cdrag.active) {
-      if (Math.hypot(e.clientX - cdrag.x0, e.clientY - cdrag.y0) > 4) cdStart(e.clientX, e.clientY);
-      else return;
-    }
-    if (cdrag) cdMove(e.clientX, e.clientY);
-    e.preventDefault();
-    return;
-  }
+  if (cdrag) return;   // copy/move drags are followed by the window listener
   if (!drag || e.pointerId !== drag.id) return;
   const dx = e.clientX - drag.x0, dy = e.clientY - drag.y0;
   drag.cx = e.clientX; drag.cy = e.clientY;
@@ -1459,11 +1728,15 @@ vp.addEventListener('pointermove', e => {
   e.preventDefault();
 });
 
-vp.addEventListener('touchmove', e => { if (cdrag && cdrag.active) e.preventDefault(); }, { passive: false });
 vp.addEventListener('contextmenu', e => { if (cdrag || (drag && drag.lp)) e.preventDefault(); });
 
 function endDrag(e, cancelled) {
-  if (cdrag && e.pointerId === cdrag.pid) { cdEnd(cancelled); return; }
+  if (press && e.pointerId === press.pid) { clearTimeout(press.timer); press = null; }
+  if (cdrag && e.pointerId === cdrag.pid) {
+    if (cdrag.fromInbox && e.pointerType !== 'touch' && !cancelled) cdrag.copy = !!(e.ctrlKey || e.metaKey);
+    cdEnd(cancelled);
+    return;
+  }
   if (!drag || e.pointerId !== drag.id) return;
   const d = drag; drag = null;
   clearTimeout(d.lp);
@@ -1487,8 +1760,12 @@ window.addEventListener('pointercancel', e => endDrag(e, true), true);
 vp.addEventListener('click', e => { if (suppressClick) { e.preventDefault(); e.stopPropagation(); suppressClick = false; } }, true);
 
 /* ---------- keys ---------- */
+document.addEventListener('keyup', e => {
+  if ((e.key === 'Control' || e.key === 'Meta') && cdrag && cdrag.active && cdrag.fromInbox) setCopy(false);
+});
 document.addEventListener('keydown', e => {
   if (e.key === 'Escape' && cdrag) { cdEnd(true); return; }
+  if ((e.key === 'Control' || e.key === 'Meta') && cdrag && cdrag.active && cdrag.fromInbox) { setCopy(true); return; }
   if (screens.app.hidden || menuFor || dlg.open || sdlg.open || adlg.open) return;
   if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
   const tg = e.target;
@@ -1498,20 +1775,21 @@ document.addEventListener('keydown', e => {
   else if (e.key === 'ArrowRight') { e.preventDefault(); slide(1); }
 });
 
-/* ---------- item events ---------- */
-track.addEventListener('change', e => {
+/* ---------- item events (days and the inbox) ---------- */
+const hostOf = el => el.closest('.day, .inbox');
+function onItemChange(e) {
   const cb = e.target.closest('.cb'); if (!cb) return;
-  const li = cb.closest('.item'), day = cb.closest('.day');
+  const li = cb.closest('.item'), day = hostOf(cb);
   if (li && day) toggleItem(day.dataset.date, li.dataset.id, cb.checked);
-});
-track.addEventListener('click', e => {
+}
+function onItemClick(e) {
   const sb = e.target.closest('.sbar, .schip');
   if (sb) { openSpanDialog(sb.dataset.sid); return; }
   const lk = e.target.closest('.lk');
   if (lk) { e.preventDefault(); if (lk.dataset.date) goToDate(lk.dataset.date); return; }
   const btn = e.target.closest('.acts button');
   if (btn) {
-    const li = btn.closest('.item'), day = btn.closest('.day');
+    const li = btn.closest('.item'), day = hostOf(btn);
     if (!li || !day) return;
     const ds = day.dataset.date, id = li.dataset.id;
     if (btn.classList.contains('del')) removeItem(ds, id);
@@ -1522,16 +1800,16 @@ track.addEventListener('click', e => {
   }
   const cell = e.target.closest('.mcell');
   if (cell) { openDay(cell.dataset.date); return; }
-  // a click on the empty part of a day goes to its "할 일 추가" box
-  const day = e.target.closest('.day');
-  if (day && panes[1].contains(day) && (e.target === day || e.target.classList.contains('items'))) {
+  // a click on the empty part of a day (or the inbox) goes to its "할 일 추가" box
+  const day = hostOf(e.target);
+  if (day && (day === inboxEl || panes[1].contains(day)) && (e.target === day || e.target.classList.contains('items'))) {
     const inp = day.querySelector('.add input');
     if (inp && !inp.disabled) inp.focus();
   }
-});
-track.addEventListener('submit', e => {
+}
+function onItemSubmit(e) {
   e.preventDefault();
-  const f = e.target, day = f.closest('.day');
+  const f = e.target, day = hostOf(f);
   if (!day) return;
   const inp = f.querySelector('input');
   if (f.classList.contains('subform-f')) {
@@ -1553,18 +1831,25 @@ track.addEventListener('submit', e => {
     }
   }
   inp.focus();
-});
-track.addEventListener('keydown', e => {
+}
+function onItemKeydown(e) {
   if (e.key === 'Escape' && e.target.id === 'sub-input') { state.subEdit = null; render(); }
-});
-track.addEventListener('focusout', e => {
+}
+function onItemFocusout(e) {
   if (e.target.id !== 'sub-input') return;
   setTimeout(() => {
     const si = $('#sub-input');
     if (!state.subEdit || !si || document.activeElement === si) return;
     if (!si.value.trim()) { state.subEdit = null; render(); }
   }, 150);
-});
+}
+for (const root of [track, inboxEl]) {
+  root.addEventListener('change', onItemChange);
+  root.addEventListener('click', onItemClick);
+  root.addEventListener('submit', onItemSubmit);
+  root.addEventListener('keydown', onItemKeydown);
+  root.addEventListener('focusout', onItemFocusout);
+}
 // hovering a task lights up its copy chain
 track.addEventListener('pointerover', e => {
   if (cdrag || drag) return;
@@ -1743,6 +2028,7 @@ function openPlanner(pid) {
   try { localStorage.setItem(activeKey(), pid); } catch (e) {}
   renderPlanners();
   ensureSub();
+  watchInbox();
   render();
   if (switching && !REDUCED && vp.animate) vp.animate([{ opacity: 0.35 }, { opacity: 1 }], { duration: 220, easing: 'ease-out' });
 }
@@ -1995,6 +2281,8 @@ function endSession() {
   stopSub(); store.clear(); dirty.clear(); settling.clear();
   if (sdlg.open) sdlg.close();
   if (adlg.open) adlg.close();
+  stopInbox();
+  $('#inbox-list').textContent = '';
   currentUid = null; col = null; spanCol = null; spans.clear(); activePid = null; planners = DEFAULT_PLANNERS(); state.mode = 'loading';
   ptabs.textContent = '';
   document.title = '위크플래너';

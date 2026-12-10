@@ -357,6 +357,35 @@ button{font:inherit;color:inherit}
   @keyframes flashCard{0%,35%{background:var(--accent-soft)}100%{background:var(--fill)}}
 }
 
+/* Inbox (할 일 상자): undated tasks above the week */
+.inbox{--fill:var(--surface);position:relative;margin:0 0 12px;padding:8px 14px 4px;border:1px solid var(--line);border-radius:14px;background:var(--surface);box-shadow:var(--shadow);touch-action:pan-y;transition:background-color .15s,border-color .15s}
+.inbox.closed{padding-bottom:8px}
+.inbox.drop{background:var(--accent-soft);border-color:var(--accent)}
+.ih{display:flex;align-items:center;flex-wrap:wrap;gap:2px 12px;min-height:30px}
+.ih-toggle{display:inline-flex;align-items:center;gap:7px;margin-left:-4px;padding:4px 8px 4px 4px;border:0;border-radius:8px;background:none;color:var(--fg);font-size:14.5px;font-weight:600;cursor:pointer}
+.ih-toggle:hover{background:var(--hover)}
+.ih-toggle svg{color:var(--fg-3);transition:transform .2s}
+.inbox.closed .ih-toggle svg{transform:rotate(-90deg)}
+.ih-cnt{min-width:20px;height:20px;padding:0 6px;border-radius:999px;background:var(--sunk);color:var(--fg-2);font-size:12px;font-weight:600;display:inline-grid;place-items:center;font-variant-numeric:tabular-nums}
+.ih-cnt:empty{display:none}
+.ih-hint{font-size:12.5px;color:var(--fg-3)}
+.ib{padding-top:2px}
+.inbox-empty{margin:2px 0 0;font-size:13px;color:var(--fg-3)}
+.ilist{margin:0 -4px;max-height:13rem;overflow-x:hidden;overflow-y:auto;scrollbar-width:thin;scrollbar-color:var(--line-strong) transparent}
+.blk{list-style:none;margin:0;padding:0 4px;break-inside:avoid}
+.inbox .item .text{cursor:grab}
+.inbox .add{max-width:420px}
+.moving,.moving *{cursor:grabbing!important;user-select:none!important;-webkit-user-select:none!important}
+.moving .edge{display:flex}
+.ghost.move b{background:var(--fg);color:var(--bg)}
+.mcell.drop,.mcell.drop:hover{background:var(--accent-soft);box-shadow:inset 0 0 0 2px var(--accent)}
+.mkeep{display:flex;align-items:center;gap:8px;padding:6px 10px 4px;font-size:13px;color:var(--fg-2);cursor:pointer}
+.mkeep input{width:16px;height:16px;margin:0;accent-color:var(--accent)}
+@media (min-width:880px){
+  /* tasks flow into columns so the box stays short */
+  .ilist{column-width:250px;column-gap:28px;max-height:none;overflow:visible}
+}
+
 /* Period events (기간 일정): one colour per event */
 .c0{--sp-bg:var(--s0-bg);--sp-fg:var(--s0-fg);--sp-edge:var(--s0-edge)}
 .c1{--sp-bg:var(--s1-bg);--sp-fg:var(--s1-fg);--sp-edge:var(--s1-edge)}
@@ -530,6 +559,7 @@ button{font:inherit;color:inherit}
     <ul>
       <li>맨 위 탭에서 플래너를 바꿔요. ＋를 누르면 직장용·공부용처럼 플래너를 더 만들 수 있어요(5개까지). 탭을 두 번 누르면 이름을 바꿔요.</li>
       <li>요일 칸에 할 일을 적고 Enter를 누르세요. 체크하면 줄이 그어지고 흐려진 채 아래로 내려가요.</li>
+      <li id="tip-inbox">날짜를 아직 정하지 않은 일은 위쪽 ‘할 일 상자’에 적어 두세요. 요일로 끌어다 놓으면 그날로 옮겨지고, Ctrl(Mac은 ⌘)을 누른 채 끌면 상자에도 남은 채 복사돼요.</li>
       <li>학회·출장처럼 며칠 걸리는 일은 위쪽 ‘＋ 기간 일정’으로 넣으면 그 요일들 맨 위에 띠로 이어져 보여요. 띠를 누르면 고치거나 지울 수 있어요.</li>
       <li>맨 앞에 띄어쓰기를 한 칸 넣으면 바로 위 할 일의 세부 업무가 돼요. 할 일 옆 ↳ 버튼으로도 넣을 수 있어요.</li>
       <li id="tip-menu">할 일 옆 복사 버튼을 누르면 다음 날이나 다음 주로 넘길 수 있어요. 복사한 할 일끼리는 화살표로 이어져요.</li>
@@ -538,6 +568,21 @@ button{font:inherit;color:inherit}
     </ul>
     <button type="button" id="hint-close">알겠어요</button>
   </div>
+
+  <section class="inbox" id="inbox" data-date="inbox" aria-labelledby="inbox-title">
+    <header class="ih">
+      <button type="button" class="ih-toggle" id="inbox-toggle" aria-expanded="true" aria-controls="inbox-body">
+        <svg width="12" height="12" viewBox="0 0 12 12" fill="none" aria-hidden="true"><path d="M3 4.5 6 7.5l3-3" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        <span id="inbox-title">할 일 상자</span><span class="ih-cnt" id="inbox-cnt"></span>
+      </button>
+      <span class="ih-hint" id="inbox-hint">요일로 끌어다 놓으면 옮겨지고, Ctrl을 누른 채 끌면 복사돼요</span>
+    </header>
+    <div class="ib" id="inbox-body">
+      <p class="inbox-empty" id="inbox-empty" hidden>날짜를 아직 정하지 않은 일을 적어 두세요.</p>
+      <div class="ilist" id="inbox-list"></div>
+      <form class="add" autocomplete="off"><input type="text" id="add-inbox" name="add-inbox" maxlength="300" aria-label="할 일 상자에 추가" placeholder="날짜 없이 할 일 적기"><button type="submit" id="inbox-add-btn" aria-label="추가"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M8 3.5v9M3.5 8h9" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg></button></form>
+    </div>
+  </section>
 
   <ul class="dow-row" id="dowRow" hidden aria-hidden="true">
     <li>월</li><li>화</li><li>수</li><li>목</li><li>금</li><li class="sat">토</li><li class="sun">일</li>
